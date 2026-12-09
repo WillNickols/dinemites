@@ -4,7 +4,8 @@
 #' the average if they are close or manually selecting when the probabilities
 #' are discordant. Probabilities can be selected manually by typing "f" (first
 #' probability), "s" (second probability), or a numeric value between 0 and 1.
-#' This function should only be run in an interactive session or it will
+#' This function should only be run in an interactive session since it
+#' prompts for input.
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
@@ -31,11 +32,12 @@ merge_probability_columns <- function(dataset, cols_to_merge, threshold = 0.3) {
         dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
         dplyr::arrange(.data$subject, .data$allele, .data$time)
 
-    prob_abs_diffs <-
-        abs(dataset[,cols_to_merge[1]] - dataset[,cols_to_merge[2]])
+    first_probs <- dataset[[cols_to_merge[1]]]
+    second_probs <- dataset[[cols_to_merge[2]]]
 
-    if (!all(is.na(dataset[,cols_to_merge[1]]) ==
-             is.na(dataset[,cols_to_merge[2]]))) {
+    prob_abs_diffs <- abs(first_probs - second_probs)
+
+    if (!all(is.na(first_probs) == is.na(second_probs))) {
         warning(paste0("The two probability columns do not have",
                        " NAs in the same positions"))
     }
@@ -43,7 +45,7 @@ merge_probability_columns <- function(dataset, cols_to_merge, threshold = 0.3) {
     message(paste0(sum(prob_abs_diffs > threshold & !is.na(prob_abs_diffs)),
                    " discordant probabilities to be chosen manually."))
 
-    prob_merged <- (dataset[,cols_to_merge[1]] + dataset[,cols_to_merge[2]]) / 2
+    prob_merged <- (first_probs + second_probs) / 2
 
     # For plotting
     dataset$probability_new <- prob_merged
@@ -71,6 +73,23 @@ merge_probability_columns <- function(dataset, cols_to_merge, threshold = 0.3) {
                    ifelse(.data$prevalence == 'NA%', "", .data$prevalence)) %>%
         ungroup()
 
+    parse_choice <- function(read_val, index) {
+        if (read_val == 'f') {
+            return(first_probs[index])
+        }
+        if (read_val == 's') {
+            return(second_probs[index])
+        }
+        if (grepl("^\\s*[0-9]*\\.?[0-9]+\\s*$", read_val)) {
+            return(as.numeric(read_val))
+        }
+        return(NA_real_)
+    }
+
+    is_valid_probability <- function(x) {
+        !is.na(x) && x >= 0 && x <= 1
+    }
+
     # Run manual selection
     for (index in which(prob_abs_diffs > threshold & !is.na(prob_abs_diffs))) {
         plot_out <-
@@ -83,36 +102,23 @@ merge_probability_columns <- function(dataset, cols_to_merge, threshold = 0.3) {
             paste0("Choose the probability the allele is new: ",
             cols_to_merge[1],
             " (",
-            round(dataset[index,cols_to_merge[1]], 3),
+            round(first_probs[index], 3),
             ") (f), ",
             cols_to_merge[2],
             " (",
-            round(dataset[index,cols_to_merge[2]], 3),
+            round(second_probs[index], 3),
             ") (s), ",
             "other (value 0-1): "))
-        read_val <- dplyr::case_when(
-            read_val == 'f' ~ dataset[index,cols_to_merge[1]],
-            read_val == 's' ~ dataset[index,cols_to_merge[2]],
-            TRUE ~ tryCatch(as.numeric(read_val),
-                            warning = function(w) {NA_real_}))
-        prob_merged[index] <- read_val
+        prob_merged[index] <- parse_choice(read_val, index)
         counter <- 1
-        while ((prob_merged[index] > 1 |
-               prob_merged[index] < 0 |
-               is.na(prob_merged[index])) &
-               counter <= 3) {
+        while (!is_valid_probability(prob_merged[index]) && counter <= 3) {
             read_val <-
                 readline(prompt =
                     "Choose again: first (f), second (s), other (value 0-1): ")
-            read_val <- dplyr::case_when(
-                read_val == 'f' ~ dataset[index,cols_to_merge[1]],
-                read_val == 's' ~ dataset[index,cols_to_merge[2]],
-                TRUE ~ tryCatch(as.numeric(read_val),
-                                warning = function(w) {NA_real_}))
-            prob_merged[index] <- read_val
+            prob_merged[index] <- parse_choice(read_val, index)
             counter <- counter + 1
         }
-        if (counter > 3) {
+        if (!is_valid_probability(prob_merged[index])) {
             prob_merged[index] <- NA
             warning(
                 "valid probability was not entered in 3 tries, moving on...")

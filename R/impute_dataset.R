@@ -170,23 +170,11 @@ impute_dataset <- function(dataset,
                     fill = 0))
             present_allele_mat$allele <- NULL
 
-            if (any(present_allele_mat == 1)) {
+            if (any(present_allele_mat == 1) &&
+                ncol(present_allele_mat) >= k_sub) {
                 # Generate all look-ups
-                possibleError <- tryCatch({
-                    k_column_submatrices <-
-                        generate_k_column_submatrices(present_allele_mat, k_sub)
-                }, error = function(e) {
-                    return(e)
-                })
-
-                if(inherits(possibleError, "error")) {
-                    if (grepl("Some matrices have fewer entries than k",
-                              possibleError$message)) {
-                        next
-                    } else {
-                        stop(possibleError$message)
-                    }
-                }
+                k_column_submatrices <-
+                    generate_k_column_submatrices(present_allele_mat, k_sub)
 
                 k_column_submatrices_list[[
                     k_column_submatrices_list_counter]] <-
@@ -391,7 +379,8 @@ impute_dataset <- function(dataset,
     # Stop the cluster
     parallel::stopCluster(cl)
 
-    imputation_mat <- imputation_mat[order(dataset$original_row_ordering),]
+    imputation_mat <-
+        imputation_mat[order(dataset$original_row_ordering), , drop = FALSE]
 
     return(imputation_mat)
 }

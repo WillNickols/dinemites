@@ -48,7 +48,6 @@ model {
         }
     }
 
-    int i = 1;
     real intermediate_likelihood = 0;
     for (n in 1:N) {
         intermediate_likelihood += w[n] * bernoulli_logit_lpmf(
@@ -69,7 +68,7 @@ model {
             // Calculate infection probabilities
             real p_new_infection = inv_logit(logit_p_new_infection[n]);
             real p_any_infection = inv_logit(logit_p_any_infection[n]);
-            real p_old_infection = (p_any_infection - p_new_infection) / (1 - p_new_infection);
+            real p_old_infection = -expm1(log1m_inv_logit(logit_p_any_infection[n]) - log1m_inv_logit(logit_p_new_infection[n]));
 
             // Allele-related probabilities
             real p_allele_if_new = inv_logit(alpha_alleles_new[group[n]]);

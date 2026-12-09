@@ -17,9 +17,7 @@ determine_probabilities_clustering(dataset, refresh = 100, seed = 1)
 \value{
 A named list with (1) \code{probability_new} as a vector of the
 probabilities the corresponding alleles in the dataset were from new
-infections and (2)
-\code{fit} as the resulting parameters from the likelihood maximization
-procedure.
+infections and (2) \code{fit} as \code{NULL} (for consistency with the other models).
 }
 \description{
 Determine whether an allele is new or persistent using a clustering model.

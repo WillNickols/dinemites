@@ -21,7 +21,7 @@ determine_probabilities_bayesian(
 }
 \arguments{
 \item{dataset}{A complete longitudinal dataset with columns \code{allele},
-\code{subject}, \code{time}, and \code{present.}}
+\code{subject}, \code{time}, \code{present}, and \code{present_infection}.}
 
 \item{infection_persistence_covariates}{A character vector of column names
 in the dataset corresponding to covariates that increase only the
@@ -33,7 +33,8 @@ probability of a new infection being present}
 
 \item{alleles_persistence_covariates}{A character vector of column names
 in the dataset corresponding to covariates that increase only the
-probability of an allele being present due to a persistent infection.}
+probability of an allele being present due to a persistent infection.
+At least one is required.}
 
 \item{chains}{Number of chains for the Stan model}
 

@@ -1,22 +1,17 @@
-inv_logit <- function(x) {
-    return(ifelse(x > 700, 1, exp(x) / (1 + exp(x))))
-}
-
 #' determine_probabilities_simple
 #'
 #' Determine whether an allele is new or persistent using a simple rule.
-#' For each subject, an allele is counted as new if it has not been observed in
-#' the `n_lags` most recent samples (e.g., visits) or in the `t_lag` most recent
-#' times (e.g., days). If the allele has been observed in both the last
-#' `n_lags` samples and the last `t_lag` times, it is considered new.
+#' For each subject, an allele is counted as persistent if it has been observed
+#' in both the `n_lags` most recent samples (e.g., visits) and the `t_lag` most
+#' recent times (e.g., days). Otherwise, it is counted as new.
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
 #' `subject`, `time`, and `present.`
-#' @param n_lags If the allele has been observed in both the last
-#' `n_lags` samples and the last `t_lag` times, it is considered new.
-#' @param t_lag If the allele has been observed in both the last
-#' `n_lags` samples and the last `t_lag` times, it is considered new.
+#' @param n_lags Number of most recent samples to check for a previous
+#' observation of the allele.
+#' @param t_lag Number of most recent times to check for a previous
+#' observation of the allele.
 #' @return A named list with (1) `probability_new` as a 0/1 vector of whether
 #' the corresponding allele in the dataset was from a new infection and (2)
 #' `fit` as `NULL` (for consistency with the other models).
@@ -103,7 +98,7 @@ determine_probabilities_simple <- function(dataset,
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present.`
+#' `subject`, `time`, `present`, and `present_infection`.
 #' @param infection_persistence_covariates A character vector of column names
 #' in the dataset corresponding to covariates that increase only the
 #' probability of an infection being present due to a persistent infection.
@@ -113,6 +108,7 @@ determine_probabilities_simple <- function(dataset,
 #' @param alleles_persistence_covariates A character vector of column names
 #' in the dataset corresponding to covariates that increase only the
 #' probability of an allele being present due to a persistent infection.
+#' At least one is required.
 #' @param chains Number of chains for the Stan model
 #' @param parallel_chains Number of parallel chains for the Stan model
 #' @param iter_warmup Number of warm-up steps for the Stan model
@@ -130,6 +126,7 @@ determine_probabilities_simple <- function(dataset,
 #' @import dplyr
 #' @importFrom  stats as.formula
 #' @importFrom  stats model.matrix
+#' @importFrom  stats plogis
 #'
 determine_probabilities_bayesian <- function(dataset,
                                     infection_persistence_covariates = NULL,
@@ -143,10 +140,14 @@ determine_probabilities_bayesian <- function(dataset,
                                     adapt_delta = 0.99,
                                     seed = 1,
                                     drop_out = FALSE) {
-    if (any(!c("allele", "subject", "time", "present") %in%
+    if (any(!c("allele", "subject", "time", "present", "present_infection") %in%
             colnames(dataset))) {
         stop("dataset must contain the columns:
-             allele, subject, time, present")
+             allele, subject, time, present, present_infection")
+    }
+
+    if (is.null(alleles_persistence_covariates)) {
+        stop("alleles_persistence_covariates must contain at least one column")
     }
 
     check_alleles_unique_across_loci(dataset)
@@ -209,32 +210,6 @@ determine_probabilities_bayesian <- function(dataset,
         distinct(across(all_of(columns_for_reducing))) %>%
         left_join(dataset %>% count(across(all_of(columns_for_reducing))),
                   by = columns_for_reducing)
-
-    tryCatch({
-        mm <- model.matrix(as.formula(paste0(
-            c("present ~ 0 + ",
-              c(infection_persistence_covariates,
-                infection_general_covariates)),
-            collapse = " + ")),
-            dataset_reduced)
-
-        if (!is.null(infection_general_covariates)) {
-            mm <- model.matrix(
-                as.formula(paste0(c("present ~ 0 + ",
-                                    c(infection_general_covariates)),
-                                  collapse = " + ")),
-                               dataset_reduced)
-        }
-
-        mm <- model.matrix(
-            as.formula(paste0(c("present ~ 0 + allele",
-                                c(alleles_persistence_covariates)),
-                              collapse = " + allele:")),
-                           dataset_reduced)
-    },
-    error = function(e) {
-        stop(e)
-    })
 
     X_infection_general <-
         as.matrix(dataset_reduced[infection_general_covariates])
@@ -317,8 +292,8 @@ determine_probabilities_bayesian <- function(dataset,
                          'present ~ 1')
 
     mm <- model.matrix(as.formula(mm_formula), dataset_reduced)
-    p_new_infection <- matrix(nrow = nrow(output_draws),
-                              ncol = nrow(dataset_reduced))
+    logit_p_new_infection <- matrix(nrow = nrow(output_draws),
+                                    ncol = nrow(dataset_reduced))
     for (row_num in seq(nrow(output_draws))) {
         coefs <- output_draws[row_num, "alpha_infection"]
         if (length(infection_general_covariates) > 0) {
@@ -330,17 +305,18 @@ determine_probabilities_bayesian <- function(dataset,
                                 colnames(output_draws))]))
             }
         }
-        p_new_infection[row_num,] <- inv_logit(mm %*% coefs)
+        logit_p_new_infection[row_num,] <- mm %*% coefs
     }
+    p_new_infection <- plogis(logit_p_new_infection)
 
     # p_any_infection
     mm <- model.matrix(
-        as.formula(paste0(c("present ~ 1 + ",
+        as.formula(paste0(c("present ~ 1",
             c(infection_persistence_covariates, infection_general_covariates)),
             collapse = " + ")),
         dataset_reduced)
-    p_any_infection <- matrix(nrow = nrow(output_draws),
-                              ncol = nrow(dataset_reduced))
+    logit_p_any_infection <- matrix(nrow = nrow(output_draws),
+                                    ncol = nrow(dataset_reduced))
     for (row_num in seq(nrow(output_draws))) {
         coefs <- output_draws[row_num, "alpha_infection"]
         if (length(infection_persistence_covariates) > 0) {
@@ -362,12 +338,13 @@ determine_probabilities_bayesian <- function(dataset,
             }
         }
 
-        p_any_infection[row_num,] <- inv_logit(mm %*% coefs)
+        logit_p_any_infection[row_num,] <- mm %*% coefs
     }
 
-    # p_old_infection
-    p_old_infection = (p_any_infection - p_new_infection) /
-        (1 - p_new_infection)
+    # p_old_infection = 1 - (1 - p_any_infection) / (1 - p_new_infection)
+    p_old_infection <- -expm1(
+        plogis(logit_p_any_infection, lower.tail = FALSE, log.p = TRUE) -
+            plogis(logit_p_new_infection, lower.tail = FALSE, log.p = TRUE))
 
     # p_allele_if_new
     mm <- model.matrix(
@@ -379,7 +356,7 @@ determine_probabilities_bayesian <- function(dataset,
                                      grepl(paste0("^alpha_alleles_new"),
                                            colnames(output_draws))])
 
-        p_allele_if_new[row_num,] <- inv_logit(mm %*% coefs)
+        p_allele_if_new[row_num,] <- plogis(mm %*% coefs)
     }
 
     # p_allele_if_old
@@ -407,7 +384,7 @@ determine_probabilities_bayesian <- function(dataset,
                                 colnames(output_draws))]))
             }
         }
-        p_allele_if_old[row_num,] <- inv_logit(mm %*% coefs)
+        p_allele_if_old[row_num,] <- plogis(mm %*% coefs)
 
         if (drop_out) {
             coefs_missed <-
@@ -415,7 +392,7 @@ determine_probabilities_bayesian <- function(dataset,
                                                    colnames(output_draws))])
 
             p_allele_if_old_missed[row_num,] <-
-                inv_logit(mm_missed %*% coefs_missed) *
+                plogis(mm_missed %*% coefs_missed) *
                 mm_missed %*%
                 unlist(output_draws[row_num, grepl(paste0("^drop_out"),
                                                    colnames(output_draws))])
@@ -465,9 +442,7 @@ determine_probabilities_bayesian <- function(dataset,
 #' @param seed Random seed for Stan
 #' @return A named list with (1) `probability_new` as a vector of the
 #' probabilities the corresponding alleles in the dataset were from new
-#' infections and (2)
-#' `fit` as the resulting parameters from the likelihood maximization
-#' procedure.
+#' infections and (2) `fit` as `NULL` (for consistency with the other models).
 #' @import dplyr
 #' @importFrom  stats as.formula
 #' @importFrom  stats model.matrix
@@ -576,6 +551,7 @@ determine_probabilities_clustering <- function(dataset,
                     lc$nodeclusters$cluster <- 1:nrow(lc$nodeclusters)
                     return(lc)
                 }
+                stop(e)
             })
         } else if (nrow(edges) == 1) {
             lc <- list()

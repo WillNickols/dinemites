@@ -10,11 +10,11 @@ determine_probabilities_simple(dataset, n_lags = 3, t_lag = Inf)
 \item{dataset}{A complete longitudinal dataset with columns \code{allele},
 \code{subject}, \code{time}, and \code{present.}}
 
-\item{n_lags}{If the allele has been observed in both the last
-\code{n_lags} samples and the last \code{t_lag} times, it is considered new.}
+\item{n_lags}{Number of most recent samples to check for a previous
+observation of the allele.}
 
-\item{t_lag}{If the allele has been observed in both the last
-\code{n_lags} samples and the last \code{t_lag} times, it is considered new.}
+\item{t_lag}{Number of most recent times to check for a previous
+observation of the allele.}
 }
 \value{
 A named list with (1) \code{probability_new} as a 0/1 vector of whether
@@ -23,10 +23,9 @@ the corresponding allele in the dataset was from a new infection and (2)
 }
 \description{
 Determine whether an allele is new or persistent using a simple rule.
-For each subject, an allele is counted as new if it has not been observed in
-the \code{n_lags} most recent samples (e.g., visits) or in the \code{t_lag} most recent
-times (e.g., days). If the allele has been observed in both the last
-\code{n_lags} samples and the last \code{t_lag} times, it is considered new.
+For each subject, an allele is counted as persistent if it has been observed
+in both the \code{n_lags} most recent samples (e.g., visits) and the \code{t_lag} most
+recent times (e.g., days). Otherwise, it is counted as new.
 }
 \examples{
 

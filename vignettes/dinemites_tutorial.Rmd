@@ -420,10 +420,9 @@ persistent).
 #### Simple model
 
 The first model for distinguishing new from persistent infections is a
-simple rule that counts an allele as new if it has not been observed in
-the `n_lags` most recent samples (e.g., visits) and the `t_lag` most recent
-times (e.g., days). If the allele has been observed in both the last
-`n_lags` samples and the last `t_lag` times, it is considered new.
+simple rule that counts an allele as persistent if it has been observed in
+both the `n_lags` most recent samples (e.g., visits) and the `t_lag` most
+recent times (e.g., days). Otherwise, it is counted as new.
 
 ```{r}
 n_cores <- ifelse(detectCores() > 1, 2, 1)
