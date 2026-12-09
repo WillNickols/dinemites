@@ -9,7 +9,7 @@ impute_dataset(
   n_imputations = 10,
   k = NULL,
   n_cores = 1,
-  retries = 200,
+  n_min = 50,
   verbose = TRUE
 )
 }
@@ -27,8 +27,9 @@ and the average number of time points per subject.}
 
 \item{n_cores}{Number of cores to use when imputing datasets}
 
-\item{retries}{Number of times to retry imputation when no allele is imputed
-for a positive time point before choosing a random allele.}
+\item{n_min}{Minimum number of matching complete data patterns required
+before a shorter window is used. If no window has \code{n_min} matches, the
+longest window with any matches is used.}
 
 \item{verbose}{Whether to print updates during imputation}
 }
