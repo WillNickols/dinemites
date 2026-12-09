@@ -14,8 +14,9 @@
 #' and the average number of time points per subject.
 #' @param n_cores Number of cores to use when imputing datasets
 #' @param n_min Minimum number of matching complete data patterns required
-#' before a shorter window is used. If no window has `n_min` matches, the
-#' longest window with any matches is used.
+#' before a shorter window is used. The single time point window (no
+#' neighbors) is only used if no longer window has any matches. If no window
+#' has `n_min` matches, the longest window with any matches is used.
 #' @param verbose Whether to print updates during imputation
 #' @return An `nrow(dataset)` by `n_imputations` matrix of 0s and 1s
 #' corresponding to the imputed values, one column per imputed dataset
@@ -244,7 +245,7 @@ impute_subject <- function(X, lookup, k, n_min) {
                     min(n_times, t + floor(current_k / 2))
                 result <- lookup(X[r, window], positive[window],
                                  which(window == t))
-                if (result[2] >= n_min) {
+                if (result[2] >= n_min && length(window) > 1) {
                     return(result[1])
                 }
                 if (is.na(longest) && result[2] > 0) {

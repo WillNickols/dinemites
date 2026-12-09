@@ -28,8 +28,9 @@ and the average number of time points per subject.}
 \item{n_cores}{Number of cores to use when imputing datasets}
 
 \item{n_min}{Minimum number of matching complete data patterns required
-before a shorter window is used. If no window has \code{n_min} matches, the
-longest window with any matches is used.}
+before a shorter window is used. The single time point window (no
+neighbors) is only used if no longer window has any matches. If no window
+has \code{n_min} matches, the longest window with any matches is used.}
 
 \item{verbose}{Whether to print updates during imputation}
 }
