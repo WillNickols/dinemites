@@ -12,6 +12,78 @@ check_alleles_unique_across_loci <- function(dataset) {
     }
 }
 
+# For each query (query_group, query_time), count the flagged data rows in the
+# same group with time strictly less than query_time and return the latest
+# such time (-Inf if none). Queries sort before data at equal times so ties
+# are excluded.
+prior_flagged <- function(group, time, flag, query_group, query_time) {
+    n_data <- length(group)
+    n_query <- length(query_group)
+    all_group <- c(group, query_group)
+    all_time <- c(time, query_time)
+    is_data <- c(rep(1L, n_data), rep(0L, n_query))
+    ord <- order(all_group, all_time, is_data)
+
+    sorted_group <- all_group[ord]
+    sorted_flag <- c(as.numeric(flag), rep(0, n_query))[ord]
+    group_start <- match(sorted_group, sorted_group)
+
+    flag_cumsum <- cumsum(sorted_flag)
+    count_sorted <- flag_cumsum - c(0, flag_cumsum)[group_start]
+
+    position <- seq_along(ord)
+    last_flagged <- cummax(ifelse(sorted_flag == 1, position, 0L))
+    last_time_sorted <- ifelse(last_flagged >= group_start,
+                               all_time[ord][pmax(last_flagged, 1L)], -Inf)
+
+    query_positions <- order(ord)[n_data + seq_len(n_query)]
+    list(count = count_sorted[query_positions],
+         last_time = last_time_sorted[query_positions])
+}
+
+subject_allele_group <- function(dataset) {
+    dplyr::group_indices(
+        dplyr::group_by(dataset, .data$subject, .data$allele))
+}
+
+# Whether any flagged row in the same group has time in [time - window, time)
+any_flagged_in_window <- function(group, time, flag, window) {
+    prior_flagged(group, time, flag, group, time)$count -
+        prior_flagged(group, time, flag, group, time - window)$count > 0
+}
+
+# Acute: present before and treated within
+# [treatment_acute_start, treatment_longitudinal_start) times ago.
+# Longitudinal: present before, treated at least treatment_longitudinal_start
+# times ago, and not present since the treatment + treatment_longitudinal_start.
+treatment_indicators <- function(group, subject, time, present_flag, treatments,
+                                 treatment_acute_start,
+                                 treatment_longitudinal_start) {
+    prior_present <- prior_flagged(group, time, present_flag, group, time)
+
+    subject_ids <- unique(subject)
+    treatment_kept <- treatments$subject %in% subject_ids
+    recent_treatment <- prior_flagged(
+        match(treatments$subject[treatment_kept], subject_ids),
+        treatments$time[treatment_kept],
+        rep(1, sum(treatment_kept)),
+        match(subject, subject_ids),
+        time)$last_time
+
+    time_since_treatment <- time - recent_treatment
+    present_before <- prior_present$count > 0
+    acute <- present_before &
+        time_since_treatment >= treatment_acute_start &
+        time_since_treatment < treatment_longitudinal_start
+    longitudinal <- present_before &
+        time_since_treatment >= treatment_longitudinal_start &
+        prior_present$last_time <
+            recent_treatment + treatment_longitudinal_start
+
+    list(acute = ifelse(acute, 1, 0),
+         longitudinal = ifelse(longitudinal, 1, 0))
+}
+
 check_alleles_same_across_subject_times <- function(dataset) {
     alleles_by_time <- dataset %>%
         dplyr::group_by(.data$time) %>%
@@ -282,12 +354,11 @@ add_persistent_column <- function(dataset) {
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::group_by(.data$subject, .data$allele) %>%
-        dplyr::mutate(persistent =
-            ifelse(.data$time >
-                       min(.data$time[.data$present == 1], Inf), 1, 0)) %>%
-        dplyr::ungroup()
+    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
+    group <- subject_allele_group(dataset)
+    dataset$persistent <- ifelse(prior_flagged(
+        group, dataset$time, dataset$present == 1,
+        group, dataset$time)$count > 0, 1, 0)
 
     return(dataset)
 }
@@ -326,13 +397,11 @@ add_persistent_infection <- function(dataset) {
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::group_by(.data$subject, .data$allele) %>%
-        dplyr::mutate(persistent_infection =
-            ifelse(.data$time >
-                       min(.data$time[.data$present_infection == 1], Inf),
-                   1, 0)) %>%
-        dplyr::ungroup()
+    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
+    group <- subject_allele_group(dataset)
+    dataset$persistent_infection <- ifelse(prior_flagged(
+        group, dataset$time, dataset$present_infection == 1,
+        group, dataset$time)$count > 0, 1, 0)
 
     return(dataset)
 }
@@ -376,20 +445,11 @@ add_lag_column <- function(dataset, lag_time = 30) {
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
-        dplyr::arrange(.data$subject, .data$time) %>%
-        dplyr::group_by(.data$subject, .data$allele) %>%
-        dplyr::mutate(lag = ifelse(sapply(.data$time, function(t) {
-            any(.data$present[.data$time >= (t - lag_time) &
-                                  .data$time < t] == 1)
-        }), 1, 0)) %>%
-        dplyr::ungroup() %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
-
-    colnames(dataset)[colnames(dataset) == 'lag'] <-
-        paste0('lag_', lag_time, collapse = '')
+    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
+    group <- subject_allele_group(dataset)
+    dataset[[paste0('lag_', lag_time, collapse = '')]] <- ifelse(
+        any_flagged_in_window(group, dataset$time, dataset$present == 1,
+                              lag_time), 1, 0)
 
     return(dataset)
 }
@@ -436,20 +496,11 @@ add_lag_infection <- function(dataset, lag_time = 30) {
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
-        dplyr::arrange(.data$subject, .data$time) %>%
-        dplyr::group_by(.data$subject, .data$allele) %>%
-        dplyr::mutate(lag_infection = ifelse(sapply(.data$time, function(t) {
-            any(.data$present_infection[.data$time >= (t - lag_time) &
-                                      .data$time < t] == 1)
-        }), 1, 0)) %>%
-        dplyr::ungroup() %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
-
-    colnames(dataset)[colnames(dataset) == 'lag_infection'] <-
-        paste0('lag_infection_', lag_time, collapse = '')
+    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
+    group <- subject_allele_group(dataset)
+    dataset[[paste0('lag_infection_', lag_time, collapse = '')]] <- ifelse(
+        any_flagged_in_window(group, dataset$time,
+                              dataset$present_infection == 1, lag_time), 1, 0)
 
     return(dataset)
 }
@@ -470,8 +521,6 @@ add_lag_infection <- function(dataset, lag_time = 30) {
 #' @param treatment_longitudinal_start Number of days after the treatment
 #' at which to mark the start of the longitudinal treatment phase, corresponding
 #' to when cleared variants will no longer be detected.
-#' @param verbose Print an update every 10 subjects since this function can
-#' take some time.
 #' @return The dataset with new columns `treatment_acute` and
 #' `treatment_longitudinal` (both 0/1) indicating that the infection
 #' was treated between `treatment_acute_start` (inclusive) and
@@ -497,8 +546,7 @@ add_lag_infection <- function(dataset, lag_time = 30) {
 add_treatment_column <- function(dataset,
                                     treatments,
                                     treatment_acute_start = 1,
-                                    treatment_longitudinal_start = 10,
-                                    verbose = TRUE) {
+                                    treatment_longitudinal_start = 10) {
     if (any(!c("allele", "subject", "time", "present") %in%
             colnames(dataset))) {
         stop("dataset must contain the columns:
@@ -525,90 +573,18 @@ add_treatment_column <- function(dataset,
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset)))
+    group <- subject_allele_group(dataset)
+    treatment_status <- treatment_indicators(
+        group, dataset$subject, dataset$time, dataset$present == 1,
+        treatments, treatment_acute_start, treatment_longitudinal_start)
+    dataset$treatment_acute <- treatment_status$acute
+    dataset$treatment_longitudinal <- treatment_status$longitudinal
 
-    dataset$treatment_acute <- 0
-    dataset$treatment_longitudinal <- 0
-    for (i in seq(unique(dataset$subject))) {
-        if (verbose & i %% 10 == 0) {
-            message("Calculating treatment at the allele level for subject: ",
-                    i, "/", length(unique(dataset$subject)))
-        }
-        subject_current <- unique(dataset$subject)[i]
-        if (!subject_current %in% treatments$subject) {
-            next
-        }
-        dataset_tmp_1 <- dataset %>%
-            dplyr::filter(.data$subject == subject_current)
-        treatments_in_effect <-
-            treatments$time[treatments$subject == subject_current]
-
-        for (j in seq(unique(dataset_tmp_1$allele))) {
-            allele_current <- unique(dataset_tmp_1$allele)[j]
-            dataset_tmp_2 <- dataset_tmp_1 %>%
-                dplyr::filter(.data$allele == allele_current)
-
-            treatment_acute <- logical(length(dataset_tmp_2$time))
-            treatment_longitudinal <- logical(length(dataset_tmp_2$time))
-
-            if (all(dataset_tmp_2$present == 0)) {
-                dataset_tmp_2$treatment_acute <- 0
-                dataset_tmp_2$treatment_longitudinal <- 0
-            } else {
-                for (time_tmp in seq_along(dataset_tmp_2$time)) {
-                    if (any(dataset_tmp_2$present[dataset_tmp_2$time <
-                                    dataset_tmp_2$time[time_tmp]] == 1)) {
-                        current_time <- dataset_tmp_2$time[time_tmp]
-                        recent_treatment <- max(treatments_in_effect[
-                            treatments_in_effect < current_time], -Inf)
-
-                        # If present before within the last
-                        # [treatment_acute_start, treatment_longitudinal_start)
-                        treatment_acute[time_tmp] <-
-                            ifelse(current_time - recent_treatment >=
-                                       treatment_acute_start &
-                                current_time - recent_treatment <
-                                    treatment_longitudinal_start, 1, 0)
-
-                        # If present before, more than
-                        # treatment_longitudinal_start ago, and no other
-                        # present since the last
-                        # treatment + treatment_longitudinal_start
-                        recent_present <-
-                            max(dataset_tmp_2$time[
-                                dataset_tmp_2$present == 1 &
-                                    dataset_tmp_2$time < current_time], -Inf)
-                        treatment_longitudinal[time_tmp] <-
-                            ifelse(current_time - recent_treatment >=
-                                treatment_longitudinal_start &
-                                recent_present <
-                                recent_treatment + treatment_longitudinal_start,
-                                1, 0)
-                    } else {
-                        treatment_acute[time_tmp] <- 0
-                        treatment_longitudinal[time_tmp] <- 0
-                    }
-                }
-                dataset_tmp_2$treatment_acute <- treatment_acute
-                dataset_tmp_2$treatment_longitudinal <- treatment_longitudinal
-            }
-
-            dataset_tmp_1[dataset_tmp_1$allele == allele_current,] <-
-                dataset_tmp_2
-        }
-
-        dataset_tmp_1[dataset_tmp_1$treatment_acute == 1 |
-                          dataset_tmp_1$treatment_longitudinal == 1,
-                      (grepl("^lag_", colnames(dataset_tmp_1)) &
-                           !grepl("infection", colnames(dataset_tmp_1))) |
-                          "persistent" == colnames(dataset_tmp_1)] <- 0
-        dataset[dataset$subject == subject_current,] <- dataset_tmp_1
-    }
-
-    dataset <- dataset %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
+    dataset[dataset$treatment_acute == 1 |
+                dataset$treatment_longitudinal == 1,
+            (grepl("^lag_", colnames(dataset)) &
+                 !grepl("infection", colnames(dataset))) |
+                "persistent" == colnames(dataset)] <- 0
 
     return(dataset)
 }
@@ -629,8 +605,6 @@ add_treatment_column <- function(dataset,
 #' @param treatment_longitudinal_start Number of days after the treatment
 #' at which to mark the start of the longitudinal treatment phase, corresponding
 #' to when cleared variants will no longer be detected.
-#' @param verbose Print an update every 10 subjects since this function can
-#' take some time.
 #' @return The dataset with new columns `treatment_acute_infection` and
 #' `treatment_longitudinal_infection` (both 0/1) indicating that the infection
 #' was treated between `treatment_acute_start` (inclusive) and
@@ -656,8 +630,7 @@ add_treatment_column <- function(dataset,
 add_treatment_infection <- function(dataset,
                                     treatments,
                                     treatment_acute_start = 1,
-                                    treatment_longitudinal_start = 10,
-                                    verbose = TRUE) {
+                                    treatment_longitudinal_start = 10) {
     if (any(!c("allele", "subject", "time", "present_infection") %in%
             colnames(dataset))) {
         stop("dataset must contain the columns:
@@ -685,78 +658,17 @@ add_treatment_infection <- function(dataset,
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset)))
+    group <- match(dataset$subject, unique(dataset$subject))
+    treatment_status <- treatment_indicators(
+        group, dataset$subject, dataset$time, dataset$present_infection == 1,
+        treatments, treatment_acute_start, treatment_longitudinal_start)
+    dataset$treatment_acute_infection <- treatment_status$acute
+    dataset$treatment_longitudinal_infection <- treatment_status$longitudinal
 
-    dataset$treatment_acute_infection <- 0
-    dataset$treatment_longitudinal_infection <- 0
-    for (i in seq(unique(dataset$subject))) {
-        if (verbose & i %% 10 == 0) {
-            message(
-                "Calculating treatment at the infection level for subject: ",
-                i, "/", length(unique(dataset$subject)))
-        }
-        subject_current <- unique(dataset$subject)[i]
-        if (!subject_current %in% treatments$subject) {
-            next
-        }
-        dataset_tmp_1 <- dataset[dataset$subject == subject_current,]
-        treatment_acute <- logical(length(dataset_tmp_1$time))
-        treatment_longitudinal <- logical(length(dataset_tmp_1$time))
-        treatments_in_effect <-
-            treatments$time[treatments$subject == subject_current]
-
-        if (all(dataset_tmp_1$present_infection == 0)) {
-            dataset_tmp_1$treatment_acute_infection <- 0
-            dataset_tmp_1$treatment_longitudinal_infection <- 0
-        } else {
-            for (time_tmp in seq_along(dataset_tmp_1$time)) {
-                if (any(dataset_tmp_1$present_infection[dataset_tmp_1$time <
-                            dataset_tmp_1$time[time_tmp]] == 1)) {
-                    current_time <- dataset_tmp_1$time[time_tmp]
-
-                    recent_treatment <- max(treatments_in_effect[
-                        treatments_in_effect < current_time], -Inf)
-                    # If present before within the last
-                    # [treatment_acute_start, treatment_longitudinal_start)
-                    treatment_acute[time_tmp] <-
-                        ifelse(current_time - recent_treatment >=
-                                   treatment_acute_start &
-                                current_time - recent_treatment <
-                                   treatment_longitudinal_start, 1, 0)
-
-                    # If present before, more than treatment_longitudinal_start
-                    # ago, and no other present since
-                    # the last treatment + treatment_longitudinal_start
-                    recent_present <-
-                        max(dataset_tmp_1$time[
-                                dataset_tmp_1$present_infection == 1 &
-                                dataset_tmp_1$time < current_time], -Inf)
-                    treatment_longitudinal[time_tmp] <-
-                        ifelse(current_time - recent_treatment >=
-                                   treatment_longitudinal_start &
-                               recent_treatment + treatment_longitudinal_start >
-                                   recent_present, 1, 0)
-                } else {
-                    treatment_acute[time_tmp] <- 0
-                    treatment_longitudinal[time_tmp] <- 0
-                }
-            }
-            dataset_tmp_1$treatment_acute_infection <- treatment_acute
-            dataset_tmp_1$treatment_longitudinal_infection <-
-                treatment_longitudinal
-        }
-        dataset_tmp_1[
-            dataset_tmp_1$treatment_acute_infection == 1 |
-                dataset_tmp_1$treatment_longitudinal_infection == 1,
-            grepl("^lag_infection_", colnames(dataset_tmp_1)) |
-                grepl("^persistent_infection", colnames(dataset_tmp_1))] <- 0
-        dataset[dataset$subject == subject_current,] <- dataset_tmp_1
-    }
-
-    dataset <- dataset %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
+    dataset[dataset$treatment_acute_infection == 1 |
+                dataset$treatment_longitudinal_infection == 1,
+            grepl("^lag_infection_", colnames(dataset)) |
+                grepl("^persistent_infection", colnames(dataset))] <- 0
 
     return(dataset)
 }

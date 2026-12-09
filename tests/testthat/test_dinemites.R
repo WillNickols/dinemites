@@ -60,8 +60,8 @@ if (instantiate::stan_cmdstan_exists()) {
             add_persistent_infection() %>%
             add_lag_column() %>%
             add_lag_infection() %>%
-            add_treatment_column(treatments = treatments, verbose = F) %>%
-            add_treatment_infection(treatments = treatments, verbose = F)
+            add_treatment_column(treatments = treatments) %>%
+            add_treatment_infection(treatments = treatments)
 
         probabilities_bayesian <- determine_probabilities_bayesian(
             dataset = dataset_tmp,

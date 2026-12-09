@@ -8,8 +8,7 @@ add_treatment_column(
   dataset,
   treatments,
   treatment_acute_start = 1,
-  treatment_longitudinal_start = 10,
-  verbose = TRUE
+  treatment_longitudinal_start = 10
 )
 }
 \arguments{
@@ -26,9 +25,6 @@ variants are being cleared but might still be detected.}
 \item{treatment_longitudinal_start}{Number of days after the treatment
 at which to mark the start of the longitudinal treatment phase, corresponding
 to when cleared variants will no longer be detected.}
-
-\item{verbose}{Print an update every 10 subjects since this function can
-take some time.}
 }
 \value{
 The dataset with new columns \code{treatment_acute} and

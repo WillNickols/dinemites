@@ -1,19 +1,30 @@
 data {
-    int<lower=0> N; // Number of person-day-alleles
+    int<lower=0> N_infection; // Number of unique infection covariate patterns
+    int<lower=0> N; // Number of unique allele-covariate patterns with an infection present
     int<lower=0> K_infection_general;
     int<lower=0> K_infection_persistent; // Number of persistent covariates for infections
     int<lower=1> K_alleles_persistent; // Number of persistent covariates for alleles
     int<lower=1> J; // Number of alleles
 
+    matrix[N_infection, K_infection_general] X_infection_general_z;
+    matrix[N_infection, K_infection_persistent] X_infection_persistent_z;
+    array[N_infection] int<lower=0> z_present; // Subject-times with an infection present
+    array[N_infection] int<lower=0> z_total; // Subject-times
+
     matrix[N, K_infection_general] X_infection_general;
     matrix[N, K_infection_persistent] X_infection_persistent;
     matrix[N, K_alleles_persistent] X_alleles_persistent;
-
     array[N] int<lower=1,upper=J> group; // Alleles
+    array[N] int<lower=0> y_present; // Subject-times with the allele present
+    array[N] int<lower=0> y_total; // Subject-times with an infection present
+}
 
-    array[N] int<lower=0, upper=1> z; // Infection present
-    array[N] int<lower=0, upper=1> y; // Allele present
-    array[N] int<lower=0> w; // Weights
+transformed data {
+    // Whether the allele has been observed before
+    vector[N] has_history;
+    for (n in 1:N) {
+        has_history[n] = sum(abs(X_alleles_persistent[n])) > 0;
+    }
 }
 
 parameters {
@@ -48,50 +59,24 @@ model {
     alpha_alleles_new ~ normal(mu_alpha_alleles_new, sigma_alpha_alleles_new);
     drop_out ~ beta(a_drop_out, b_drop_out);
 
-    for (j in 1:J) {
-        for (k in 1:K_alleles_persistent) {
-            beta_alleles_old[j, k] ~ normal(mu_alleles_old[k], sigma_alleles_old[k]);
-        }
+    for (k in 1:K_alleles_persistent) {
+        col(beta_alleles_old, k) ~ normal(mu_alleles_old[k], sigma_alleles_old[k]);
     }
 
-    real intermediate_likelihood = 0;
-    for (n in 1:N) {
-        intermediate_likelihood += w[n] * bernoulli_logit_lpmf(
-            z[n] | alpha_infection +
-            dot_product(X_infection_general[n], beta_infection_general) +
-            dot_product(X_infection_persistent[n], beta_infection_persistent)
-        );
-    }
-    intermediate_likelihood = intermediate_likelihood / J;
-    target += intermediate_likelihood;
+    z_present ~ binomial_logit(z_total, alpha_infection +
+        X_infection_general_z * beta_infection_general +
+        X_infection_persistent_z * beta_infection_persistent);
 
-    // Precompute terms used repeatedly
     vector[N] logit_p_new_infection = alpha_infection + X_infection_general * beta_infection_general;
     vector[N] logit_p_any_infection = logit_p_new_infection + X_infection_persistent * beta_infection_persistent;
+    vector[N] p_any_infection = inv_logit(logit_p_any_infection);
+    vector[N] p_old_infection = -expm1(log1m_inv_logit(logit_p_any_infection) - log1m_inv_logit(logit_p_new_infection));
 
-    for (n in 1:N) {
-        if (z[n] == 1) {
-            // Calculate infection probabilities
-            real p_new_infection = inv_logit(logit_p_new_infection[n]);
-            real p_any_infection = inv_logit(logit_p_any_infection[n]);
-            real p_old_infection = -expm1(log1m_inv_logit(logit_p_any_infection[n]) - log1m_inv_logit(logit_p_new_infection[n]));
+    vector[N] p_allele_if_new = inv_logit(alpha_alleles_new[group]);
+    vector[N] p_allele_if_old = has_history .* inv_logit(rows_dot_product(X_alleles_persistent, beta_alleles_old[group])) +
+        (1 - has_history) .* p_allele_if_new .* drop_out[group];
+    vector[N] p_allele_new = p_allele_if_new .* inv_logit(logit_p_new_infection);
+    vector[N] p_allele_old = p_allele_if_old .* p_old_infection;
 
-            // Allele-related probabilities
-            real p_allele_if_new = inv_logit(alpha_alleles_new[group[n]]);
-            real p_allele_if_old;
-
-            if (sum(abs(X_alleles_persistent[n])) > 0) {
-                p_allele_if_old = inv_logit(dot_product(X_alleles_persistent[n], beta_alleles_old[group[n]]));
-            } else {
-                p_allele_if_old = inv_logit(alpha_alleles_new[group[n]]) * drop_out[group[n]];
-            }
-
-            // Final allele infection probabilities
-            real p_allele_new = p_allele_if_new * p_new_infection;
-            real p_allele_old = p_allele_if_old * p_old_infection;
-
-            // Likelihood for y[n]
-            target += w[n] * bernoulli_lpmf(y[n] | (1 - (1 - p_allele_new) * (1 - p_allele_old)) / p_any_infection);
-        }
-    }
+    y_present ~ binomial(y_total, (1 - (1 - p_allele_new) .* (1 - p_allele_old)) ./ p_any_infection);
 }

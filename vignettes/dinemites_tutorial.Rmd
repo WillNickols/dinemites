@@ -395,8 +395,8 @@ datasets <- foreach(i = 1:n_imputations,
         add_persistent_infection() %>%
         add_lag_column() %>%
         add_lag_infection() %>%
-        add_treatment_column(treatments = treatments, verbose = F) %>%
-        add_treatment_infection(treatments = treatments, verbose = F)
+        add_treatment_column(treatments = treatments) %>%
+        add_treatment_infection(treatments = treatments)
     
     dataset_tmp
 }

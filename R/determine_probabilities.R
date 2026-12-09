@@ -51,41 +51,35 @@ determine_probabilities_simple <- function(dataset,
         stop("present column must be 0/1")
     }
 
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
-        dplyr::arrange(.data$time, .data$subject, .data$allele)
-
     if (nrow(dataset) == 0) {
         return(list(probability_new = numeric(0), fit = NULL))
     }
 
-    dataset$allele <- factor(dataset$allele)
+    group <- subject_allele_group(dplyr::ungroup(dataset))
+    present <- dataset$present == 1
 
-    dataset <- dataset %>%
-        dplyr::group_by(.data$allele, .data$subject) %>%
-        dplyr::arrange(.data$time) %>%
-        dplyr::mutate(
-            # Combine results from dynamically applied lags
-            recent_present = purrr::reduce(
-                purrr::map(1:n_lags,
-                           ~ lag(.data$present, .x, default = 0) == 1),
-                `|`
-            ),
-            lag_present = ifelse(sapply(.data$time, function(t) {
-                any(.data$present[.data$time >= (t - t_lag) &
-                                      .data$time < t] == 1)
-            }), 1, 0),
-            probabilities =
-                ifelse(.data$present == 1,
-                       ifelse(.data$lag_present &
-                                  .data$recent_present, 0, 1), NA)
-        ) %>%
-        dplyr::ungroup() %>%
-        dplyr::select(-.data$recent_present) %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
+    # Present in any of the n_lags previous samples of the subject-allele
+    ord <- order(group, dataset$time)
+    sorted_group <- group[ord]
+    sorted_present <- present[ord]
+    recent_present_sorted <- logical(length(ord))
+    for (k in seq_len(n_lags)) {
+        previous <- seq_along(ord) - k
+        has_previous <- previous >= 1
+        previous <- pmax(previous, 1)
+        recent_present_sorted <- recent_present_sorted |
+            (has_previous & sorted_present[previous] &
+                 sorted_group[previous] == sorted_group)
+    }
+    recent_present <- logical(length(ord))
+    recent_present[ord] <- recent_present_sorted
 
-    return(list(probability_new = dataset$probabilities, fit = NULL))
+    lag_present <- any_flagged_in_window(group, dataset$time, present, t_lag)
+
+    probabilities <- ifelse(present,
+                            ifelse(lag_present & recent_present, 0, 1), NA)
+
+    return(list(probability_new = probabilities, fit = NULL))
 }
 
 #' determine_probabilities_bayesian
@@ -124,8 +118,6 @@ determine_probabilities_simple <- function(dataset,
 #' probabilities the corresponding alleles in the dataset were from new
 #' infections and (2) `fit` as the Stan model output.
 #' @import dplyr
-#' @importFrom  stats as.formula
-#' @importFrom  stats model.matrix
 #' @importFrom  stats plogis
 #'
 determine_probabilities_bayesian <- function(dataset,
@@ -176,21 +168,14 @@ determine_probabilities_bayesian <- function(dataset,
         dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
         dplyr::arrange(.data$time, .data$subject, .data$allele)
 
-    subject_time_combinations <- unique(dataset[, c("subject", "time")])
-
-    # Iterate over the actual existing combinations
-    for (i in 1:nrow(subject_time_combinations)) {
-        subject_uniq <- subject_time_combinations$subject[i]
-        time_uniq <- subject_time_combinations$time[i]
-        if (any(apply(dataset[
-            dataset$time == time_uniq & dataset$subject == subject_uniq,
-            c(infection_persistence_covariates, infection_general_covariates),
-            drop=F],
-                      2, function(x){length(unique(x))})) != 1) {
-            stop("dataset not valid: infection_persistence_covariates and
-                 infection_general_covariates should be the same
-                 at a subject-time")
-        }
+    infection_covariates <-
+        c(infection_persistence_covariates, infection_general_covariates)
+    if (nrow(dplyr::distinct(dataset[c("subject", "time",
+                                       infection_covariates)])) !=
+        nrow(dplyr::distinct(dataset[c("subject", "time")]))) {
+        stop("dataset not valid: infection_persistence_covariates and
+             infection_general_covariates should be the same
+             at a subject-time")
     }
 
     if (nrow(dataset) == 0) {
@@ -199,52 +184,10 @@ determine_probabilities_bayesian <- function(dataset,
 
     dataset$allele <- factor(dataset$allele)
 
-    # Check for possible speed-up from grouping observations
-    columns_for_reducing <-
-        c("allele", "present", "present_infection",
-          infection_general_covariates,
-          infection_persistence_covariates,
-          alleles_persistence_covariates)
-
-    dataset_reduced <- dataset %>%
-        distinct(across(all_of(columns_for_reducing))) %>%
-        left_join(dataset %>% count(across(all_of(columns_for_reducing))),
-                  by = columns_for_reducing)
-
-    X_infection_general <-
-        as.matrix(dataset_reduced[infection_general_covariates])
-    X_infection_persistent <-
-        as.matrix(dataset_reduced[infection_persistence_covariates])
-    X_alleles_persistent <-
-        as.matrix(dataset_reduced[alleles_persistence_covariates])
-
-    N <- nrow(dataset_reduced)
-    K_infection_general <- ncol(X_infection_general)
-    K_infection_persistent <- ncol(X_infection_persistent)
-    K_alleles_persistent <- ncol(X_alleles_persistent)
-    J <- length(unique(dataset_reduced$allele))
-
-    group <- as.numeric(dataset_reduced$allele)
-
-    z <- dataset_reduced$present_infection
-    y <- dataset_reduced$present
-    w <- dataset_reduced$n
-
-    # Prepare data for Stan
-    stan_data <- list(
-        N = N,
-        K_infection_general = K_infection_general,
-        K_infection_persistent = K_infection_persistent,
-        K_alleles_persistent = K_alleles_persistent,
-        J = J,
-        X_infection_general = X_infection_general,
-        X_infection_persistent = X_infection_persistent,
-        X_alleles_persistent = X_alleles_persistent,
-        group = group,
-        z = z,
-        y = y,
-        w = w
-    )
+    stan_data <- bayesian_stan_data(dataset,
+                                    infection_persistence_covariates,
+                                    infection_general_covariates,
+                                    alleles_persistence_covariates)
 
     # Compile the model
     if (!drop_out) {
@@ -270,161 +213,148 @@ determine_probabilities_bayesian <- function(dataset,
         refresh = refresh
     )
 
-    output_draws <- data.frame(posterior::as_draws_df(fit$draws()),
-                               check.names = F)
+    probabilities_new <- bayesian_probabilities_new(
+        posterior::as_draws_matrix(fit$draws()),
+        dataset,
+        infection_persistence_covariates,
+        infection_general_covariates,
+        alleles_persistence_covariates,
+        drop_out)
+    probabilities_new <-
+        probabilities_new[order(dataset$original_row_ordering)]
 
-    # Get indices for mapping back reduced dataset to the original
-    dataset_reduced <- dataset_reduced %>%
-        mutate(original_row_index = row_number())
+    return(list(probability_new = probabilities_new, fit = fit))
+}
 
-    # Join back with the original dataset to map indices
-    dataset_with_indices <- dataset %>%
-        left_join(dataset_reduced %>%
-                      select(all_of(columns_for_reducing),
-                             .data$original_row_index),
-                  by = columns_for_reducing)
+# Stan data with rows collapsed to unique covariate patterns. The infection
+# term uses one row per pattern of infection covariates (counting
+# subject-times), and the allele term uses one row per pattern of allele and
+# covariates among subject-times with an infection (counting alleles present).
+bayesian_stan_data <- function(dataset,
+                               infection_persistence_covariates,
+                               infection_general_covariates,
+                               alleles_persistence_covariates) {
+    infection_covariates <-
+        c(infection_general_covariates, infection_persistence_covariates)
 
-    # p_new_infection
-    mm_formula <- ifelse(length(infection_general_covariates) > 0,
-                         paste0(c("present ~ 1 ",
-                                  c(infection_general_covariates)),
-                                collapse = " + "),
-                         'present ~ 1')
+    infection_patterns <- dataset %>%
+        dplyr::distinct(dplyr::across(all_of(
+            c("subject", "time", "present_infection", infection_covariates)))) %>%
+        dplyr::group_by(dplyr::across(all_of(infection_covariates))) %>%
+        dplyr::summarise(z_present = sum(.data$present_infection),
+                         z_total = dplyr::n(), .groups = "drop")
 
-    mm <- model.matrix(as.formula(mm_formula), dataset_reduced)
-    logit_p_new_infection <- matrix(nrow = nrow(output_draws),
-                                    ncol = nrow(dataset_reduced))
-    for (row_num in seq(nrow(output_draws))) {
-        coefs <- output_draws[row_num, "alpha_infection"]
-        if (length(infection_general_covariates) > 0) {
-            for (i in 1:length(infection_general_covariates)) {
-                coefs <-
-                    c(coefs,
-                      unlist(output_draws[row_num,
-                          grepl(paste0("^beta_infection_general\\[", i, "\\]"),
-                                colnames(output_draws))]))
-            }
-        }
-        logit_p_new_infection[row_num,] <- mm %*% coefs
+    allele_patterns <- dataset %>%
+        dplyr::filter(.data$present_infection == 1) %>%
+        dplyr::group_by(dplyr::across(all_of(
+            c("allele", infection_covariates,
+              alleles_persistence_covariates)))) %>%
+        dplyr::summarise(y_present = sum(.data$present),
+                         y_total = dplyr::n(), .groups = "drop")
+
+    list(
+        N_infection = nrow(infection_patterns),
+        N = nrow(allele_patterns),
+        K_infection_general = length(infection_general_covariates),
+        K_infection_persistent = length(infection_persistence_covariates),
+        K_alleles_persistent = length(alleles_persistence_covariates),
+        J = nlevels(dataset$allele),
+        X_infection_general_z =
+            as.matrix(infection_patterns[infection_general_covariates]),
+        X_infection_persistent_z =
+            as.matrix(infection_patterns[infection_persistence_covariates]),
+        z_present = infection_patterns$z_present,
+        z_total = infection_patterns$z_total,
+        X_infection_general =
+            as.matrix(allele_patterns[infection_general_covariates]),
+        X_infection_persistent =
+            as.matrix(allele_patterns[infection_persistence_covariates]),
+        X_alleles_persistent =
+            as.matrix(allele_patterns[alleles_persistence_covariates]),
+        group = as.numeric(allele_patterns$allele),
+        y_present = allele_patterns$y_present,
+        y_total = allele_patterns$y_total
+    )
+}
+
+# Posterior mean probability each row of the dataset is from a new infection
+# (NA if the allele is not present), computed once per unique covariate pattern
+bayesian_probabilities_new <- function(draws,
+                                       dataset,
+                                       infection_persistence_covariates,
+                                       infection_general_covariates,
+                                       alleles_persistence_covariates,
+                                       drop_out) {
+    columns_for_reducing <-
+        c("allele", infection_general_covariates,
+          infection_persistence_covariates, alleles_persistence_covariates)
+    dataset_reduced <- dataset %>%
+        dplyr::filter(.data$present == 1) %>%
+        dplyr::distinct(dplyr::across(all_of(columns_for_reducing)))
+
+    n_draws <- nrow(draws)
+    draw_block <- function(parameter_names) {
+        matrix(as.vector(draws[, parameter_names, drop = FALSE]),
+               nrow = n_draws, ncol = length(parameter_names))
     }
+    vector_names <- function(name, n) {
+        paste0(name, "[", seq_len(n), "]")[seq_len(n)]
+    }
+    J <- nlevels(dataset$allele)
+    group <- as.numeric(dataset_reduced$allele)
+    X_infection_general <-
+        as.matrix(dataset_reduced[infection_general_covariates])
+    X_infection_persistent <-
+        as.matrix(dataset_reduced[infection_persistence_covariates])
+    X_alleles_persistent <-
+        as.matrix(dataset_reduced[alleles_persistence_covariates])
+
+    logit_p_new_infection <- as.vector(draws[, "alpha_infection"]) +
+        draw_block(vector_names("beta_infection_general",
+                                length(infection_general_covariates))) %*%
+        t(X_infection_general)
+    logit_p_any_infection <- logit_p_new_infection +
+        draw_block(vector_names("beta_infection_persistent",
+                                length(infection_persistence_covariates))) %*%
+        t(X_infection_persistent)
     p_new_infection <- plogis(logit_p_new_infection)
-
-    # p_any_infection
-    mm <- model.matrix(
-        as.formula(paste0(c("present ~ 1",
-            c(infection_persistence_covariates, infection_general_covariates)),
-            collapse = " + ")),
-        dataset_reduced)
-    logit_p_any_infection <- matrix(nrow = nrow(output_draws),
-                                    ncol = nrow(dataset_reduced))
-    for (row_num in seq(nrow(output_draws))) {
-        coefs <- output_draws[row_num, "alpha_infection"]
-        if (length(infection_persistence_covariates) > 0) {
-            for (i in 1:length(infection_persistence_covariates)) {
-                coefs <-
-                    c(coefs,
-                      unlist(output_draws[row_num,
-                      grepl(paste0("^beta_infection_persistent\\[", i, "\\]"),
-                            colnames(output_draws))]))
-            }
-        }
-        if (length(infection_general_covariates) > 0) {
-            for (i in 1:length(infection_general_covariates)) {
-                coefs <-
-                    c(coefs,
-                      unlist(output_draws[row_num,
-                      grepl(paste0("^beta_infection_general\\[", i, "\\]"),
-                            colnames(output_draws))]))
-            }
-        }
-
-        logit_p_any_infection[row_num,] <- mm %*% coefs
-    }
-
     # p_old_infection = 1 - (1 - p_any_infection) / (1 - p_new_infection)
     p_old_infection <- -expm1(
         plogis(logit_p_any_infection, lower.tail = FALSE, log.p = TRUE) -
             plogis(logit_p_new_infection, lower.tail = FALSE, log.p = TRUE))
 
-    # p_allele_if_new
-    mm <- model.matrix(
-        as.formula(paste0(c("present ~ 0 + allele"))), dataset_reduced)
-    p_allele_if_new <- matrix(nrow = nrow(output_draws),
-                              ncol = nrow(dataset_reduced))
-    for (row_num in seq(nrow(output_draws))) {
-        coefs <- unlist(output_draws[row_num,
-                                     grepl(paste0("^alpha_alleles_new"),
-                                           colnames(output_draws))])
+    p_allele_if_new <- plogis(
+        draw_block(vector_names("alpha_alleles_new", J))[, group, drop = FALSE])
 
-        p_allele_if_new[row_num,] <- plogis(mm %*% coefs)
+    logit_p_allele_if_old <- 0
+    for (k in seq_along(alleles_persistence_covariates)) {
+        beta_k <- draw_block(paste0("beta_alleles_old[", seq_len(J), ",", k,
+                                    "]"))
+        logit_p_allele_if_old <- logit_p_allele_if_old +
+            beta_k[, group, drop = FALSE] *
+            rep(X_alleles_persistent[, k], each = n_draws)
     }
-
-    # p_allele_if_old
-    mm <- model.matrix(as.formula(paste0(c("present ~ 0 ",
-                                           c(alleles_persistence_covariates)),
-                                         collapse = " + allele:")),
-                       dataset_reduced)
-    p_allele_if_old <- matrix(nrow = nrow(output_draws),
-                              ncol = nrow(dataset_reduced))
-
+    has_history <- matrix(rep(rowSums(abs(X_alleles_persistent)) > 0,
+                              each = n_draws), nrow = n_draws)
     if (drop_out) {
-        mm_missed <- model.matrix(
-            as.formula(paste0(c("present ~ 0 + allele"))), dataset_reduced)
-        p_allele_if_old_missed <- matrix(nrow = nrow(output_draws),
-                                         ncol = nrow(dataset_reduced))
+        p_allele_if_old_missed <- p_allele_if_new *
+            draw_block(vector_names("drop_out", J))[, group, drop = FALSE]
+    } else {
+        p_allele_if_old_missed <- 0
     }
-    for (row_num in seq(nrow(output_draws))) {
-        coefs <- c()
-        if (length(alleles_persistence_covariates) > 0) {
-            for (i in 1:length(alleles_persistence_covariates)) {
-                coefs <-
-                    c(coefs,
-                      unlist(output_draws[row_num,
-                          grepl(paste0("^beta_alleles_old\\[.*\\,", i, "\\]"),
-                                colnames(output_draws))]))
-            }
-        }
-        p_allele_if_old[row_num,] <- plogis(mm %*% coefs)
+    p_allele_if_old <- ifelse(has_history, plogis(logit_p_allele_if_old),
+                              p_allele_if_old_missed)
 
-        if (drop_out) {
-            coefs_missed <-
-                unlist(output_draws[row_num, grepl(paste0("^alpha_alleles_new"),
-                                                   colnames(output_draws))])
+    p_allele_new <- p_allele_if_new * p_new_infection
+    p_allele_old <- p_allele_if_old * p_old_infection
+    probabilities_reduced <-
+        colMeans(p_allele_new / (1 - (1 - p_allele_new) * (1 - p_allele_old)))
 
-            p_allele_if_old_missed[row_num,] <-
-                plogis(mm_missed %*% coefs_missed) *
-                mm_missed %*%
-                unlist(output_draws[row_num, grepl(paste0("^drop_out"),
-                                                   colnames(output_draws))])
-
-            p_allele_if_old[row_num,] <-
-                ifelse(rowSums(abs(
-                    dataset_reduced[alleles_persistence_covariates])) > 0,
-                    p_allele_if_old[row_num,], p_allele_if_old_missed[row_num,])
-        } else {
-            p_allele_if_old[row_num,] <-
-                ifelse(rowSums(abs(
-                    dataset_reduced[alleles_persistence_covariates])) > 0,
-                    p_allele_if_old[row_num,], 0)
-        }
-    }
-
-    p_allele_new = p_allele_if_new * p_new_infection
-    p_allele_old = p_allele_if_old * p_old_infection
-
-    denominator <- 1 - (1 - p_allele_new) * (1 - p_allele_old)
-    numerator <- p_allele_new
-
-    probabilities_new <- colMeans(numerator/denominator)
-
-    probabilities_new <-
-        probabilities_new[dataset_with_indices$original_row_index]
-    probabilities_new <-
-        ifelse(dataset_with_indices$present == 1, probabilities_new, NA)
-    probabilities_new <-
-        probabilities_new[order(dataset$original_row_ordering)]
-
-    return(list(probability_new = probabilities_new, fit = fit))
+    dataset_reduced$probability_new <- probabilities_reduced
+    probabilities_new <- dataset[columns_for_reducing] %>%
+        dplyr::left_join(dataset_reduced, by = columns_for_reducing) %>%
+        dplyr::pull(.data$probability_new)
+    ifelse(dataset$present == 1, probabilities_new, NA)
 }
 
 #' determine_probabilities_clustering
@@ -444,8 +374,6 @@ determine_probabilities_bayesian <- function(dataset,
 #' probabilities the corresponding alleles in the dataset were from new
 #' infections and (2) `fit` as `NULL` (for consistency with the other models).
 #' @import dplyr
-#' @importFrom  stats as.formula
-#' @importFrom  stats model.matrix
 #' @importFrom utils combn
 #'
 determine_probabilities_clustering <- function(dataset,
@@ -637,57 +565,10 @@ determine_probabilities_clustering <- function(dataset,
 
         prob_allele_in_cluster = prob_allele_in_cluster * alleles_in_clusters
 
-        # alleles x clusters x times
-        p_a_in_c_at_t_given_a_present <- array(NA, dim = c(J, C, n_times))
-        # alleles x times
-        p_a_present_at_t <- matrix(NA, nrow = J, ncol = n_times)
-
-        for (time_point in seq(n_times)) {
-            for (allele_index in 1:J) {
-                p_a_present_at_t[allele_index, time_point] <-
-                    1 - prod(1 - prob_allele_in_cluster[allele_index,] *
-                                 prob_cluster_in_time[time_point,])
-                p_a_in_c_at_t_given_a_present[allele_index, , time_point] <-
-                    prob_allele_in_cluster[allele_index,] *
-                    prob_cluster_in_time[time_point,] /
-                    p_a_present_at_t[allele_index, time_point]
-            }
-        }
-        p_a_in_c_at_t_given_a_present <- pmin(p_a_in_c_at_t_given_a_present, 1)
-
-        prob_new_vec <- rep(0, N)
-        for (j in seq(N)) {
-            time_point <- times[j]
-            allele_index <- alleles[j]
-
-            p_a_present <- p_a_present_at_t[allele_index, time_point]
-
-            p_a_not_in_c_at_previous_times <- vector(length = C)
-            for (cluster in 1:C) {
-                previously_occurring_times <-
-                    times[alleles == allele_index & times < time_point & y == 1]
-                if (length(previously_occurring_times) > 0) {
-                    p_a_not_in_c_at_previous_times[cluster] <-
-                        prod(1 - p_a_in_c_at_t_given_a_present[
-                            allele_index, cluster, previously_occurring_times])
-                } else {
-                    p_a_not_in_c_at_previous_times[cluster] <- 1
-                }
-            }
-
-            p_a_present_and_new <-
-                1 - prod(1 - p_a_not_in_c_at_previous_times *
-                             prob_allele_in_cluster[allele_index,] *
-                             prob_cluster_in_time[time_point,])
-
-            p_a_new_given_a_present <- p_a_present_and_new / p_a_present
-
-            prob_new_vec[j] <- p_a_new_given_a_present
-        }
-
         dataset$probabilities[dataset$allele %in% lc$nodeclusters$node &
                                   dataset$subject == subject_name] <-
-            prob_new_vec
+            cluster_probabilities_new(prob_allele_in_cluster,
+                                      prob_cluster_in_time, alleles, times, y)
     }
 
     dataset$probabilities <-
@@ -698,6 +579,47 @@ determine_probabilities_clustering <- function(dataset,
         dplyr::select(-.data$original_row_ordering)
 
     return(list(probability_new = dataset$probabilities, fit = NULL))
+}
+
+# Probability each subject-time-allele is new given the probabilities each
+# allele is observed through each cluster (alleles x clusters) and each cluster
+# is present at each time (times x clusters)
+cluster_probabilities_new <- function(prob_allele_in_cluster,
+                                      prob_cluster_in_time,
+                                      alleles, times, y) {
+    J <- nrow(prob_allele_in_cluster)
+    C <- ncol(prob_allele_in_cluster)
+    n_times <- nrow(prob_cluster_in_time)
+
+    # alleles x times x clusters
+    p_a_through_c_at_t <- array(NA, dim = c(J, n_times, C))
+    for (cluster in seq_len(C)) {
+        p_a_through_c_at_t[, , cluster] <- outer(
+            prob_allele_in_cluster[, cluster], prob_cluster_in_time[, cluster])
+    }
+
+    # alleles x times
+    p_a_present_at_t <- 1 - apply(1 - p_a_through_c_at_t, c(1, 2), prod)
+    p_a_in_c_at_t_given_a_present <-
+        pmin(p_a_through_c_at_t / as.vector(p_a_present_at_t), 1)
+
+    a_present_at_t <- matrix(FALSE, nrow = J, ncol = n_times)
+    a_present_at_t[cbind(alleles[y == 1], times[y == 1])] <- TRUE
+
+    # Probability allele a was not observed through cluster c before time t
+    p_a_not_in_c_before_t <- array(1, dim = c(J, n_times, C))
+    for (time_point in seq_len(n_times - 1)) {
+        p_a_not_in_c_before_t[, time_point + 1, ] <-
+            matrix(p_a_not_in_c_before_t[, time_point, ], nrow = J, ncol = C) *
+            ifelse(matrix(a_present_at_t[, time_point], nrow = J, ncol = C),
+                   matrix(1 - p_a_in_c_at_t_given_a_present[, time_point, ],
+                          nrow = J, ncol = C), 1)
+    }
+
+    p_a_present_and_new_at_t <- 1 - apply(
+        1 - p_a_not_in_c_before_t * p_a_through_c_at_t, c(1, 2), prod)
+
+    (p_a_present_and_new_at_t / p_a_present_at_t)[cbind(alleles, times)]
 }
 
 #' add_probability_new
