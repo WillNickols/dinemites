@@ -412,7 +412,7 @@ determine_probabilities_bayesian <- function(dataset,
     p_allele_new = p_allele_if_new * p_new_infection
     p_allele_old = p_allele_if_old * p_old_infection
 
-    denominator <- p_allele_new + p_allele_old - p_allele_new * p_allele_old
+    denominator <- 1 - (1 - p_allele_new) * (1 - p_allele_old)
     numerator <- p_allele_new
 
     probabilities_new <- colMeans(numerator/denominator)
@@ -639,15 +639,18 @@ determine_probabilities_clustering <- function(dataset,
 
         # alleles x clusters x times
         p_a_in_c_at_t_given_a_present <- array(NA, dim = c(J, C, n_times))
+        # alleles x times
+        p_a_present_at_t <- matrix(NA, nrow = J, ncol = n_times)
 
         for (time_point in seq(n_times)) {
             for (allele_index in 1:J) {
-                denom <- 1 - prod(1 - prob_allele_in_cluster[allele_index,] *
-                                      prob_cluster_in_time[time_point,])
+                p_a_present_at_t[allele_index, time_point] <-
+                    1 - prod(1 - prob_allele_in_cluster[allele_index,] *
+                                 prob_cluster_in_time[time_point,])
                 p_a_in_c_at_t_given_a_present[allele_index, , time_point] <-
                     prob_allele_in_cluster[allele_index,] *
                     prob_cluster_in_time[time_point,] /
-                    denom
+                    p_a_present_at_t[allele_index, time_point]
             }
         }
         p_a_in_c_at_t_given_a_present <- pmin(p_a_in_c_at_t_given_a_present, 1)
@@ -657,9 +660,7 @@ determine_probabilities_clustering <- function(dataset,
             time_point <- times[j]
             allele_index <- alleles[j]
 
-            p_a_present = 1 - prod((1 - prob_allele_in_cluster[allele_index,]) *
-                                       prob_cluster_in_time[time_point,] +
-                                       (1 - prob_cluster_in_time[time_point,]))
+            p_a_present <- p_a_present_at_t[allele_index, time_point]
 
             p_a_not_in_c_at_previous_times <- vector(length = C)
             for (cluster in 1:C) {
@@ -674,11 +675,10 @@ determine_probabilities_clustering <- function(dataset,
                 }
             }
 
-            p_a_present_and_new =
-                1 - prod((1 - p_a_not_in_c_at_previous_times *
-                              prob_allele_in_cluster[allele_index,]) *
-                             prob_cluster_in_time[time_point,] +
-                             (1 - prob_cluster_in_time[time_point,]))
+            p_a_present_and_new <-
+                1 - prod(1 - p_a_not_in_c_at_previous_times *
+                             prob_allele_in_cluster[allele_index,] *
+                             prob_cluster_in_time[time_point,])
 
             p_a_new_given_a_present <- p_a_present_and_new / p_a_present
 

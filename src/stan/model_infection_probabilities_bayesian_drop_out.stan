@@ -91,7 +91,7 @@ model {
             real p_allele_old = p_allele_if_old * p_old_infection;
 
             // Likelihood for y[n]
-            target += w[n] * bernoulli_lpmf(y[n] | (p_allele_new + p_allele_old - p_allele_new * p_allele_old) / p_any_infection);
+            target += w[n] * bernoulli_lpmf(y[n] | (1 - (1 - p_allele_new) * (1 - p_allele_old)) / p_any_infection);
         }
     }
 }
