@@ -7,7 +7,6 @@
 impute_dataset(
   dataset,
   n_imputations = 10,
-  k = NULL,
   n_cores = 1,
   n_min = 50,
   verbose = TRUE
@@ -19,20 +18,29 @@ impute_dataset(
 
 \item{n_imputations}{Number of imputed datasets to return}
 
-\item{k}{Maximum window size to consider when evaluating presence/absence
-patterns. \code{k}/2 time points on either side of the value to be imputed
-are used to match the qPCR-only time point to complete data time points that
-could have generated such a pattern. By default, \code{k} will be the minimum of 8
-and the average number of time points per subject.}
-
 \item{n_cores}{Number of cores to use when imputing datasets}
 
-\item{n_min}{Minimum number of matching complete data patterns required
-before a shorter window is used. The single time point window (no
-neighbors) is only used if no longer window has any matches. If no window
-has \code{n_min} matches, the longest window with any matches is used. If every
-allele at a time point has probability zero, the maximum window is shortened
-by one time point on each side until some allele has a non-zero probability.}
+\item{n_min}{Minimum number of sequenced time points with the same neighbor
+statuses required to use their rate of alleles never sequenced for the
+subject.
+
+Each allele sequenced for the subject is imputed from complete data windows
+of the time point and its two neighbors that match its presence/absence and
+positivity pattern and agree on whether the allele is sequenced for the
+subject outside the window and, if so, whether it is present at the nearest
+sequenced positive time point beyond the window. If no window matches, the
+time point alone is used. These alleles are
+imputed from their window probabilities jointly with one further option:
+that the time point contains alleles never sequenced for the subject. That
+option's probability is the proportion of sequenced time points with alleles
+sequenced nowhere else for the subject among those whose two neighboring
+time points have the same status (sequenced positive, negative, qPCR-only,
+or none) as the time point being imputed, or among all sequenced time points
+if fewer than \code{n_min} share that status. The number of such alleles is drawn
+from the complete data counts, and the alleles from the subject's
+never-sequenced alleles in proportion to their population frequency. At
+least one allele is imputed at each qPCR-only time point, with every option
+keeping its probability.}
 
 \item{verbose}{Whether to print updates during imputation}
 }
