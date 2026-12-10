@@ -7,6 +7,7 @@
 impute_dataset(
   dataset,
   n_imputations = 10,
+  k = NULL,
   n_cores = 1,
   n_min = 50,
   verbose = TRUE
@@ -18,19 +19,24 @@ impute_dataset(
 
 \item{n_imputations}{Number of imputed datasets to return}
 
+\item{k}{Maximum window size to consider when evaluating presence/absence
+patterns. \code{k}/2 time points on either side of the value to be imputed
+are used to match the qPCR-only time point to complete data time points that
+could have generated such a pattern. By default, \code{k} will be the minimum of 8
+and the average number of time points per subject.}
+
 \item{n_cores}{Number of cores to use when imputing datasets}
 
-\item{n_min}{Minimum number of sequenced time points with the same neighbor
-statuses required to use their rate of alleles never sequenced for the
-subject.
+\item{n_min}{Minimum number of matching complete data patterns required
+before a shorter window is used. The single time point window (no
+neighbors) is only used if no longer window has any matches. If no window
+has \code{n_min} matches, the window with the most matches is used.
 
-Each allele sequenced for the subject is imputed from complete data windows
-of the time point and its two neighbors that match its presence/absence and
-positivity pattern and agree on whether the allele is sequenced for the
-subject outside the window and, if so, whether it is present at the nearest
-sequenced positive time point beyond the window. If no window matches, the
-time point alone is used. These alleles are
-imputed from their window probabilities jointly with one further option:
+Windows match only if they also agree on whether the allele is sequenced
+for the subject outside the window and, if so, whether it is present at the
+nearest sequenced positive time point beyond the window. Alleles sequenced
+for the subject are imputed from their window probabilities jointly with
+one further option:
 that the time point contains alleles never sequenced for the subject. That
 option's probability is the proportion of sequenced time points with alleles
 sequenced nowhere else for the subject among those whose two neighboring
