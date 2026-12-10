@@ -132,7 +132,8 @@ generate_synthetic_data_pois_time <- function(simulation_type,
             }
 
             if ("time_varying_covariate" %in% simulation_type) {
-                adjusted_allele_probs <- adjusted_allele_probs * exp(varying_covariate_modifier)
+                adjusted_allele_probs <- adjusted_allele_probs *
+                    exp(varying_covariate_modifier * time_varying_covariate[j])
             }
 
             if ("prevention_covariate" %in% simulation_type) {
@@ -190,8 +191,8 @@ generate_synthetic_data_pois_time <- function(simulation_type,
             infected_alleles <- c(infected_alleles, infected_alleles_next_time_tmp)
             n_new_infections <- length(infected_alleles)
 
-            if (n_new_infections > 0) {
-                if ("lag" %in% simulation_type & "persistent" %in% simulation_type) {
+            if (n_new_infections > 0 & ("persistent" %in% simulation_type | "lag_30" %in% simulation_type)) {
+                if ("lag_30" %in% simulation_type & "persistent" %in% simulation_type) {
                     if (runif(1) < 0.2) {
                         additional_time_points <- rpois(1, length(time_points))
                     } else {
@@ -199,19 +200,20 @@ generate_synthetic_data_pois_time <- function(simulation_type,
                     }
                 } else if ("persistent" %in% simulation_type) {
                     additional_time_points <- rpois(1, length(time_points))
-                } else if ("lag" %in% simulation_type) {
+                } else {
                     additional_time_points <- rpois(1, 2)
                 }
 
+                # Infections cannot persist past the subject's last visit
+                additional_time_points <- min(additional_time_points, length(time_points) - j)
                 if (additional_time_points > 0) {
-                    additional_time_points <- min(additional_time_points, max(length(time_points) - additional_time_points, 1))
                     infection_events <- append(infection_events,
                                                list(list(time_points = time_points[j + 1:additional_time_points],
                                                          infected_alleles = infected_alleles)))
                 }
             }
 
-            if ("persistent" %in% simulation_type | "lag" %in% simulation_type) {
+            if ("persistent" %in% simulation_type | "lag_30" %in% simulation_type) {
                 infected_alleles_at_time_point <- unlist(
                     lapply(infection_events, function(entry) {
                         if (time_point %in% entry$time_points) {
