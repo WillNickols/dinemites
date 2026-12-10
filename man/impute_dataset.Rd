@@ -30,7 +30,9 @@ and the average number of time points per subject.}
 \item{n_min}{Minimum number of matching complete data patterns required
 before a shorter window is used. The single time point window (no
 neighbors) is only used if no longer window has any matches. If no window
-has \code{n_min} matches, the longest window with any matches is used.}
+has \code{n_min} matches, the longest window with any matches is used. If every
+allele at a time point has probability zero, the maximum window is shortened
+by one time point on each side until some allele has a non-zero probability.}
 
 \item{verbose}{Whether to print updates during imputation}
 }

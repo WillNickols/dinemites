@@ -16,7 +16,9 @@
 #' @param n_min Minimum number of matching complete data patterns required
 #' before a shorter window is used. The single time point window (no
 #' neighbors) is only used if no longer window has any matches. If no window
-#' has `n_min` matches, the longest window with any matches is used.
+#' has `n_min` matches, the longest window with any matches is used. If every
+#' allele at a time point has probability zero, the maximum window is shortened
+#' by one time point on each side until some allele has a non-zero probability.
 #' @param verbose Whether to print updates during imputation
 #' @return An `nrow(dataset)` by `n_imputations` matrix of 0s and 1s
 #' corresponding to the imputed values, one column per imputed dataset
@@ -237,27 +239,32 @@ impute_subject <- function(X, lookup, k, n_min) {
         row_patterns <- apply(X[, full_window, drop = FALSE], 1, paste,
                               collapse = "")
         unique_patterns <- unique(row_patterns)
-        p_unique <- vapply(unique_patterns, function(pattern) {
-            r <- which(row_patterns == pattern)[1]
-            longest <- NA_real_
-            for (current_k in k:1) {
-                window <- max(1, t - floor(current_k / 2)):
-                    min(n_times, t + floor(current_k / 2))
-                result <- lookup(X[r, window], positive[window],
-                                 which(window == t))
-                if (result[2] >= n_min && length(window) > 1) {
-                    return(result[1])
+        # If every allele has probability zero, the maximum window is
+        # shortened until some allele can be present
+        for (k_top in k:1) {
+            p_unique <- vapply(unique_patterns, function(pattern) {
+                r <- which(row_patterns == pattern)[1]
+                longest <- NA_real_
+                for (current_k in k_top:1) {
+                    window <- max(1, t - floor(current_k / 2)):
+                        min(n_times, t + floor(current_k / 2))
+                    result <- lookup(X[r, window], positive[window],
+                                     which(window == t))
+                    if (result[2] >= n_min && length(window) > 1) {
+                        return(result[1])
+                    }
+                    if (is.na(longest) && result[2] > 0) {
+                        longest <- result[1]
+                    }
                 }
-                if (is.na(longest) && result[2] > 0) {
-                    longest <- result[1]
+                if (is.na(longest)) {
+                    stop("No complete data time points match a qPCR-only time point")
                 }
-            }
-            if (is.na(longest)) {
-                stop("No complete data time points match a qPCR-only time point")
-            }
-            longest
-        }, numeric(1))
-        p <- unname(p_unique[match(row_patterns, unique_patterns)])
+                longest
+            }, numeric(1))
+            p <- unname(p_unique[match(row_patterns, unique_patterns)])
+            if (any(p > 0)) break
+        }
 
         # Alleles never sequenced for the subject are only imputed alongside
         # an imputed allele that is first sequenced later (a new infection)
