@@ -39,9 +39,18 @@ parameters {
     vector[K_infection_general] beta_infection_general;
     vector<lower=0>[K_infection_persistent] beta_infection_persistent;
 
-    vector[J] alpha_alleles_new;
     vector<lower=0, upper=1>[J] drop_out;
+    // Non-centered allele effects
+    vector[J] alpha_alleles_new_z;
+    matrix[J, K_alleles_persistent] beta_alleles_old_z;
+}
+
+transformed parameters {
+    vector[J] alpha_alleles_new = mu_alpha_alleles_new + sigma_alpha_alleles_new * alpha_alleles_new_z;
     matrix[J, K_alleles_persistent] beta_alleles_old;
+    for (k in 1:K_alleles_persistent) {
+        beta_alleles_old[, k] = mu_alleles_old[k] + sigma_alleles_old[k] * beta_alleles_old_z[, k];
+    }
 }
 
 model {
@@ -56,12 +65,9 @@ model {
     beta_infection_general ~ normal(0, 10);
     beta_infection_persistent ~ normal(0, 10);
 
-    alpha_alleles_new ~ normal(mu_alpha_alleles_new, sigma_alpha_alleles_new);
+    alpha_alleles_new_z ~ std_normal();
+    to_vector(beta_alleles_old_z) ~ std_normal();
     drop_out ~ beta(a_drop_out, b_drop_out);
-
-    for (k in 1:K_alleles_persistent) {
-        col(beta_alleles_old, k) ~ normal(mu_alleles_old[k], sigma_alleles_old[k]);
-    }
 
     z_present ~ binomial_logit(z_total, alpha_infection +
         X_infection_general_z * beta_infection_general +

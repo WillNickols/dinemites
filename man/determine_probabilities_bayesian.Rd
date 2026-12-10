@@ -14,7 +14,7 @@ determine_probabilities_bayesian(
   iter_warmup = 500,
   iter_sampling = 500,
   refresh = 100,
-  adapt_delta = 0.99,
+  adapt_delta = 0.9,
   seed = 1,
   drop_out = FALSE
 )

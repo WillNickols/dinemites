@@ -129,7 +129,7 @@ determine_probabilities_bayesian <- function(dataset,
                                     iter_warmup = 500,
                                     iter_sampling = 500,
                                     refresh = 100,
-                                    adapt_delta = 0.99,
+                                    adapt_delta = 0.9,
                                     seed = 1,
                                     drop_out = FALSE) {
     if (any(!c("allele", "subject", "time", "present", "present_infection") %in%
