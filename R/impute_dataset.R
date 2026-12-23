@@ -31,7 +31,10 @@
 #' are drawn from that locus in proportion to their population frequency. At
 #' a locus that already has kept alleles, new alleles are only added up to
 #' the number of alleles at that locus of a randomly chosen sequenced time
-#' point with at least as many alleles there as are kept.
+#' point with at least as many alleles there as are kept. If every allele at
+#' the subject's loci is already present and none has a matching window with
+#' the allele present, one of them is drawn in proportion to its population
+#' frequency.
 #' @param verbose Whether to print updates during imputation
 #' @return An `nrow(dataset)` by `n_imputations` matrix of 0s and 1s
 #' corresponding to the imputed values, one column per imputed dataset
@@ -209,9 +212,6 @@ imputation_singletons <- function(subject_mats, allele_locus) {
 # c = 1 - prod(1 - c * p) to keep the marginals at p after conditioning. When
 # sum(p) <= 1, c goes to 0 and exactly one option is chosen proportional to p.
 sample_at_least_one <- function(p) {
-    if (sum(p) <= 0) {
-        stop("No allele can be imputed at a positive time point")
-    }
     if (sum(p) <= 1 + 1e-6) {
         x <- integer(length(p))
         x[sample.int(length(p), 1, prob = p)] <- 1L
@@ -254,7 +254,8 @@ imputation_visit_sizes <- function(subject_mats, allele_locus) {
 # from that locus in proportion to their population frequency. At a locus that
 # already has kept alleles, new alleles are added only up to that locus's
 # number of alleles at a randomly chosen sequenced time point with at least as
-# many alleles there as are kept.
+# many alleles there as are kept. If no option has any probability, one present
+# allele is drawn in proportion to its population frequency.
 impute_subject <- function(X, lookup, k, n_min, singletons, visit_sizes,
                            allele_weight, allele_locus) {
     positive <- colSums(X == 1) > 0 | X[1, ] == 2
@@ -277,9 +278,20 @@ impute_subject <- function(X, lookup, k, n_min, singletons, visit_sizes,
                 singletons$overall
             }
         }
+        x <- integer(nrow(X))
+        # Every allele at the subject's loci is already present and none
+        # matches the complete data, so one of them is drawn instead
+        if (sum(p_seen) + p_single <= 0) {
+            if (length(candidates) == 0) {
+                stop("No allele can be imputed at a positive time point")
+            }
+            x[candidates[sample.int(length(candidates), 1,
+                                    prob = allele_weight[candidates])]] <- 1L
+            X[, t] <- x
+            next
+        }
         draw <- sample_at_least_one(c(p_seen, p_single))
 
-        x <- integer(nrow(X))
         x[candidates] <- draw[seq_along(p_seen)]
         if (draw[length(draw)] == 1) {
             n_new <- singletons$counts[donors[sample.int(length(donors), 1)], ]

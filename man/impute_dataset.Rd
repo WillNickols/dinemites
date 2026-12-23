@@ -45,7 +45,10 @@ alleles at each locus comes from one such sequenced time point, and they
 are drawn from that locus in proportion to their population frequency. At
 a locus that already has kept alleles, new alleles are only added up to
 the number of alleles at that locus of a randomly chosen sequenced time
-point with at least as many alleles there as are kept.}
+point with at least as many alleles there as are kept. If every allele at
+the subject's loci is already present and none has a matching window with
+the allele present, one of them is drawn in proportion to its population
+frequency.}
 
 \item{verbose}{Whether to print updates during imputation}
 }
