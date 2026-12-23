@@ -9,7 +9,7 @@ functions {
     tuple(real, vector, vector, real, vector) red_step(vector f_U, vector f_D, real m, int typ, array[] int pres,
                                                        real logit_pi, vector phi_U, matrix phi_D, vector kappa,
                                                        real log_A, vector A_post, real a_pool,
-                                                       vector log_p_O, real delta, int force, int outputs) {
+                                                       vector log_p_O, real delta) {
         int L = rows(f_U);
         int Q = rows(phi_U);
         int np = size(pres);
@@ -26,19 +26,16 @@ functions {
             GU[:, o] = phi_U[o] * (1 - delta) * inv(ND[:, o]);
             GD[:, o] = (1 - delta) * phi_D[:, o] .* inv(ND[:, o]);
         }
-        int with_new = typ == 1 && force != 0;
         vector[Q] lc0 = rep_vector(negative_infinity(), Q);
         vector[Q] lc1 = rep_vector(negative_infinity(), Q);
-        if (force != 1) {
-            real log1m_p_new = log1m_inv_logit(logit_pi);
-            for (o in 1:Q) {
-                vector[np] dF_p = delta * A[pres, o];
-                if (np == 0 || min(dF_p) > 0) {
-                    lc0[o] = log1m_p_new + log_p_O[o] + S[o] - sum(log(ND[pres, o])) + sum(log(dF_p));
-                }
+        real log1m_p_new = log1m_inv_logit(logit_pi);
+        for (o in 1:Q) {
+            vector[np] dF_p = delta * A[pres, o];
+            if (np == 0 || min(dF_p) > 0) {
+                lc0[o] = log1m_p_new + log_p_O[o] + S[o] - sum(log(ND[pres, o])) + sum(log(dF_p));
             }
         }
-        if (with_new) {
+        if (typ == 1) {
             real log_p_new = log_inv_logit(logit_pi);
             vector[np] k_p = kappa[pres];
             real lw = log_p_new - log1m_exp(log_A) + log_A - sum(log1m(delta * k_p));
@@ -68,7 +65,7 @@ functions {
         real h_pool = dot_product(g, P0);
         vector[L] nU;
         real nm;
-        if (with_new) {
+        if (typ == 1) {
             vector[Q] P1 = exp(lc1 - total);
             real w = sum(P1);
             HU += (1 - A_post) .* (GU * P1);
@@ -76,7 +73,7 @@ functions {
             h_pool += dot_product(g, P1);
             nU = f_U .* HU + A_post * w;
             nm = m * h_pool + a_pool * w;
-            if (outputs && np > 0) {
+            if (np > 0) {
                 vector[np] k_p = kappa[pres];
                 for (o in 1:Q) {
                     if (P1[o] == 0) continue;
@@ -97,7 +94,7 @@ functions {
             nU = f_U .* HU;
             nm = m * h_pool;
         }
-        if (outputs && np > 0) {
+        if (np > 0) {
             for (o in 1:Q) if (P0[o] > 0) p_clone += P0[o] * phi_U[o] * f_U[pres] ./ A[pres, o];
         }
         vector[L] nD = f_D .* HD;
@@ -112,7 +109,7 @@ functions {
                                                        real logit_pi, vector phi_U, matrix phi_D, vector kappa,
                                                        vector log_A, array[] vector A_post,
                                                        vector a_pool, vector log_p_O, vector log_omega,
-                                                       vector Delta, int force, int outputs) {
+                                                       vector Delta) {
         int L = rows(f_U);
         int Q = rows(Delta);
         int np = size(pres);
@@ -123,7 +120,7 @@ functions {
         matrix[np, Q] pc;
         for (d in 1:Q) {
             tuple(real, vector[L], vector[L], real, vector[np]) st = red_step(f_U, f_D, m, typ, pres, logit_pi, phi_U,
-                phi_D, kappa, log_A[d], A_post[d], a_pool[d], log_p_O, Delta[d], force, outputs);
+                phi_D, kappa, log_A[d], A_post[d], a_pool[d], log_p_O, Delta[d]);
             l[d] = log_omega[d] + st.1;
             U[d] = st.2;
             D[d] = st.3;
@@ -142,7 +139,7 @@ functions {
             nU += post[d] * U[d];
             nD += post[d] * D[d];
             nm += post[d] * M[d];
-            if (outputs) p_clone += post[d] * pc[:, d];
+            p_clone += post[d] * pc[:, d];
         }
         return (total, nU, nD, nm, p_clone);
     }
@@ -152,7 +149,7 @@ functions {
                                                              matrix phi_D, vector kappa, row_vector log_A,
                                                              matrix A_post, row_vector a_pool,
                                                              vector log_p_O, row_vector delta, row_vector lw_d,
-                                                             array[] int idx_k, array[] int idx_d) {
+                                                             array[] int idx_k, int force) {
         int L = rows(F_Uk);
         int K = cols(F_Uk);
         int C = size(idx_k);
@@ -162,8 +159,6 @@ functions {
         matrix[L, C] F_D = F_Dk[:, idx_k];
         row_vector[C] m = mk[idx_k];
         row_vector[C] e = logit_pi[idx_k];
-        matrix[L, C] D_L = rep_matrix(delta, L);
-        matrix[np, C] D_p = rep_matrix(delta, np);
         row_vector[L] ones_L = rep_row_vector(1, L);
         row_vector[np] ones_p = rep_row_vector(1, np);
         row_vector[C] one_m_delta = 1 - delta;
@@ -173,15 +168,15 @@ functions {
         array[Q] matrix[L, C] ND;
         matrix[Q, C] S;
         for (o in 1:Q) {
-            matrix[L, C] sD = rep_matrix(phi_D[:, o], C);
-            A[o] = phi_U[o] * F_U + sD .* F_D;
-            ND[o] = rep_matrix(one_m_delta, L) + D_L .* fmax(1 - A[o], 0);
+            A[o] = phi_U[o] * F_U + diag_pre_multiply(phi_D[:, o], F_D);
+            ND[o] = rep_matrix(one_m_delta, L) + diag_post_multiply(fmax(1 - A[o], 0), delta);
             S[o] = ones_L * log(ND[o]) - phi_U[o] * (delta .* m);
-            GU[o] = phi_U[o] * rep_matrix(one_m_delta, L) ./ ND[o];
-            GD[o] = sD .* rep_matrix(one_m_delta, L) ./ ND[o];
+            matrix[L, C] R = diag_post_multiply(inv(ND[o]), one_m_delta);
+            GU[o] = phi_U[o] * R;
+            GD[o] = diag_pre_multiply(phi_D[:, o], R);
         }
-        matrix[Q, C] lc0;
-        {
+        matrix[Q, C] lc0 = rep_matrix(negative_infinity(), Q, C);
+        if (force != 1) {
             row_vector[C] base = log1m_inv_logit(e) + np * log(delta);
             for (o in 1:Q) {
                 matrix[np, C] o_p = A[o][pres, :];
@@ -195,11 +190,12 @@ functions {
                 for (c in 1:C) if (bad[c]) lc0[o, c] = negative_infinity();
             }
         }
+        int with_new = typ == 1 && force != 0;
         matrix[Q, C] lc1 = rep_matrix(negative_infinity(), Q, C);
-        if (typ == 1) {
+        if (with_new) {
             row_vector[C] base = log_inv_logit(e);
             matrix[np, C] K_p = rep_matrix(kappa[pres], C);
-            matrix[np, C] dk = K_p .* D_p;
+            matrix[np, C] dk = kappa[pres] * delta;
             row_vector[C] lw = base - log1m_exp(log_A) + log_A - ones_p * log1m(dk);
             for (o in 1:Q) {
                 matrix[np, C] o_p = A[o][pres, :];
@@ -222,43 +218,46 @@ functions {
         }
         matrix[2 * Q, C] LC = append_row(lc0, lc1);
         row_vector[C] total;
-        for (c in 1:C) total[c] = log_sum_exp(LC[:, c]);
-        if (min(total) == negative_infinity()) {
+        row_vector[C] shift;
+        for (c in 1:C) {
+            total[c] = log_sum_exp(LC[:, c]);
+            shift[c] = total[c] == negative_infinity() ? 0 : total[c];
+        }
+        if (max(total) == negative_infinity()) {
             return (rep_row_vector(negative_infinity(), K), rep_matrix(0, L, K), rep_matrix(0, L, K),
                     rep_row_vector(0, K));
         }
-        matrix[2 * Q, C] P = exp(LC - rep_matrix(total, 2 * Q));
-        matrix[L, C] HU = rep_matrix(0, L, C);
-        matrix[L, C] HD = rep_matrix(0, L, C);
-        row_vector[C] h_pool = rep_row_vector(0, C);
-        for (o in 1:Q) {
-            matrix[L, C] p = rep_matrix(P[o], L);
-            HU += GU[o] .* p;
-            HD += GD[o] .* p;
-            h_pool += phi_U[o] * one_m_delta .* P[o];
+        matrix[2 * Q, C] P = exp(LC - rep_matrix(shift, 2 * Q));
+        matrix[L, C] HU = diag_post_multiply(GU[1], P[1]);
+        matrix[L, C] HD = diag_post_multiply(GD[1], P[1]);
+        row_vector[C] h_pool = phi_U[1] * P[1];
+        for (o in 2:Q) {
+            HU += diag_post_multiply(GU[o], P[o]);
+            HD += diag_post_multiply(GD[o], P[o]);
+            h_pool += phi_U[o] * P[o];
         }
-        matrix[L, C] new_U = rep_matrix(0, L, C);
-        row_vector[C] new_m = rep_row_vector(0, C);
-        if (typ == 1) {
-            matrix[L, C] GPU = rep_matrix(0, L, C);
-            matrix[L, C] GPD = rep_matrix(0, L, C);
-            row_vector[C] w = rep_row_vector(0, C);
-            for (o in 1:Q) {
-                row_vector[C] p = P[Q + o];
-                matrix[L, C] pm = rep_matrix(p, L);
-                GPU += GU[o] .* pm;
-                GPD += GD[o] .* pm;
-                h_pool += phi_U[o] * one_m_delta .* p;
-                w += p;
+        matrix[L, C] nU;
+        row_vector[C] nm;
+        if (with_new) {
+            matrix[L, C] GPU = diag_post_multiply(GU[1], P[Q + 1]);
+            matrix[L, C] GPD = diag_post_multiply(GD[1], P[Q + 1]);
+            row_vector[C] w = P[Q + 1];
+            h_pool += phi_U[1] * P[Q + 1];
+            for (o in 2:Q) {
+                GPU += diag_post_multiply(GU[o], P[Q + o]);
+                GPD += diag_post_multiply(GD[o], P[Q + o]);
+                h_pool += phi_U[o] * P[Q + o];
+                w += P[Q + o];
             }
             HU += (1 - A_post) .* GPU;
             HD += (1 - A_post) .* GPD;
-            new_U = A_post .* rep_matrix(w, L);
-            new_m = a_pool .* w;
+            nU = F_U .* HU + diag_post_multiply(A_post, w);
+            nm = m .* (one_m_delta .* h_pool) + a_pool .* w;
+        } else {
+            nU = F_U .* HU;
+            nm = m .* (one_m_delta .* h_pool);
         }
-        matrix[L, C] nU = F_U .* HU + new_U;
         matrix[L, C] nD = F_D .* HD;
-        row_vector[C] nm = m .* h_pool + new_m;
         if (np > 0) {
             nU[pres, :] = rep_matrix(0, np, C);
             nD[pres, :] = rep_matrix(1, np, C);
@@ -271,7 +270,7 @@ functions {
             vector[D] lk;
             for (d in 1:D) lk[d] = l[(d - 1) * K + k];
             tot_k[k] = log_sum_exp(lk);
-            for (d in 1:D) W[(d - 1) * K + k, k] = exp(lk[d] - tot_k[k]);
+            if (tot_k[k] > negative_infinity()) for (d in 1:D) W[(d - 1) * K + k, k] = exp(lk[d] - tot_k[k]);
         }
         return (tot_k, nU * W, nD * W, nm * W);
     }
@@ -321,13 +320,14 @@ functions {
         row_vector[Q] m = rep_row_vector(0, Q);
         row_vector[Q] lk = gh_log_weights';
         for (k in 1:Q) lk[k] += sum(log1m_inv_logit(logit_pi_0[1:(v1 - vs)] + u[k]));
+        vector[2] phi_U = inv_logit(beta_keep + gamma_U + clear);
         for (v in v1:ve) {
             real base = X_psi[v] * beta_psi;
             vector[2] log_p_O = [log1m_inv_logit(base), log_inv_logit(base)]';
             tuple(row_vector[Q], matrix[L, Q], matrix[L, Q], row_vector[Q]) st = batch_step(F_U, F_D, m, type[v],
-                p_loc[p_start[v]:p_end[v]], logit_pi_0[v - vs + 1] + u, inv_logit(beta_keep + gamma_U + clear),
+                p_loc[p_start[v]:p_end[v]], logit_pi_0[v - vs + 1] + u, phi_U,
                 phi_D_of(beta_keep, segment(log_d, a_start[v], L), beta_age, clear), kappa_s, log_A_c, A_post_c,
-                a_pool_c, log_p_O, delta_c, lw_d, idx_k, idx_d);
+                a_pool_c, log_p_O, delta_c, lw_d, idx_k, -1);
             if (min(st.1) == negative_infinity()) return negative_infinity();
             lk += st.1;
             F_U = st.2;
@@ -447,11 +447,23 @@ generated quantities {
         array[Q] vector[J] A_post;
         vector[Q] a_all;
         vector[2] clear = [-100, 0]';
+        vector[2] phi_U = inv_logit(beta_keep + gamma_U + clear);
+        int C = Q * Q;
+        array[C] int idx_k;
+        array[C] int idx_d;
         for (d in 1:Q) {
             log_A[d] = sum(log1m(Delta[d] * kappa));
             A_post[d] = kappa * (1 - Delta[d]) ./ (1 - Delta[d] * kappa);
             a_all[d] = sum(A_post[d]);
+            for (k in 1:Q) {
+                idx_k[(d - 1) * Q + k] = k;
+                idx_d[(d - 1) * Q + k] = d;
+            }
         }
+        row_vector[C] log_A_c = log_A[idx_d]';
+        row_vector[C] delta_c = Delta[idx_d]';
+        row_vector[C] lw_d = log_omega[idx_d]';
+        row_vector[Q] u = sigma * gh_nodes';
         for (s in 1:N_subjects) {
             int vs = visit_start[s];
             int ve = visit_end[s];
@@ -466,55 +478,39 @@ generated quantities {
                 A_post_s[d] = A_post[d][own];
                 a_pool[d] = a_all[d] - sum(A_post_s[d]);
             }
-            array[nv] vector[2] phi_U;
+            matrix[L, C] A_post_c;
+            for (c in 1:C) A_post_c[:, c] = A_post_s[idx_d[c]];
+            row_vector[C] a_pool_c = a_pool[idx_d]';
             array[nv] matrix[L, 2] phi_D;
             array[nv] vector[2] log_p_O;
             for (i in 1:nv) {
                 int v = vs + i - 1;
                 real base = X_psi[v] * beta_psi;
                 log_p_O[i] = [log1m_inv_logit(base), log_inv_logit(base)]';
-                phi_U[i] = inv_logit(beta_keep + gamma_U + clear);
                 if (L > 0) phi_D[i] = phi_D_of(beta_keep, segment(log_d, a_start[v], L), beta_age, clear);
             }
-            matrix[nv, Q] l0;
-            matrix[nv, Q] l1;
+            array[nv] matrix[L, Q] F_U_at;
+            array[nv] matrix[L, Q] F_D_at;
+            matrix[nv, Q] m_at;
+            matrix[nv, Q] l_before;
             matrix[nv, Q] l_upto;
             matrix[p_end[ve] - p0 + 1, Q] pc;
             for (k in 1:Q) {
-                real u = sigma * gh_nodes[k];
                 vector[L] f_U = rep_vector(0, L);
                 vector[L] f_D = rep_vector(0, L);
                 real m = 0;
                 real pre = gh_log_weights[k];
                 for (v in vs:ve) {
-                    vector[2] lw;
-                    for (w in 0:1) {
-                        vector[L] gU = f_U;
-                        vector[L] gD = f_D;
-                        real gm = m;
-                        lw[w + 1] = 0;
-                        for (v2 in v:ve) {
-                            tuple(real, vector[L], vector[L], real, vector[p_end[v2] - p_start[v2] + 1]) st = det_step(
-                                gU, gD, gm, type[v2], p_loc[p_start[v2]:p_end[v2]],
-                                alpha_0 + G[v2] * beta_g + u,
-                                phi_U[v2 - vs + 1], phi_D[v2 - vs + 1], kappa_s, log_A, A_post_s, a_pool,
-                                log_p_O[v2 - vs + 1], log_omega, Delta, v2 == v ? w : -1, 0);
-                            lw[w + 1] += st.1;
-                            if (lw[w + 1] == negative_infinity()) break;
-                            gU = st.2;
-                            gD = st.3;
-                            gm = st.4;
-                        }
-                    }
-                    l0[v - vs + 1, k] = pre + lw[1];
-                    l1[v - vs + 1, k] = pre + lw[2];
+                    int i = v - vs + 1;
+                    F_U_at[i][:, k] = f_U;
+                    F_D_at[i][:, k] = f_D;
+                    m_at[i, k] = m;
+                    l_before[i, k] = pre;
                     tuple(real, vector[L], vector[L], real, vector[p_end[v] - p_start[v] + 1]) st = det_step(f_U, f_D, m,
-                        type[v], p_loc[p_start[v]:p_end[v]],
-                        alpha_0 + G[v] * beta_g + u,
-                        phi_U[v - vs + 1], phi_D[v - vs + 1], kappa_s, log_A, A_post_s, a_pool, log_p_O[v - vs + 1],
-                        log_omega, Delta, -1, 1);
+                        type[v], p_loc[p_start[v]:p_end[v]], alpha_0 + G[v] * beta_g + u[k], phi_U, phi_D[i],
+                        kappa_s, log_A, A_post_s, a_pool, log_p_O[i], log_omega, Delta);
                     pre += st.1;
-                    l_upto[v - vs + 1, k] = pre;
+                    l_upto[i, k] = pre;
                     if (p_end[v] >= p_start[v]) pc[(p_start[v] - p0 + 1):(p_end[v] - p0 + 1), k] = st.5;
                     f_U = st.2;
                     f_D = st.3;
@@ -523,7 +519,30 @@ generated quantities {
             }
             for (i in 1:nv) {
                 int v = vs + i - 1;
-                p_event[v] = exp(log_sum_exp(l1[i]) - log_sum_exp(append_col(l0[i], l1[i])));
+                p_event[v] = 0;
+                if (type[v] == 1) {
+                    vector[2] l_w;
+                    for (w in 0:1) {
+                        matrix[L, Q] g_U = F_U_at[i];
+                        matrix[L, Q] g_D = F_D_at[i];
+                        row_vector[Q] g_m = m_at[i];
+                        row_vector[Q] lw = l_before[i];
+                        for (v2 in v:ve) {
+                            int i2 = v2 - vs + 1;
+                            tuple(row_vector[Q], matrix[L, Q], matrix[L, Q], row_vector[Q]) st = batch_step(
+                                g_U, g_D, g_m, type[v2], p_loc[p_start[v2]:p_end[v2]],
+                                alpha_0 + G[v2] * beta_g + u, phi_U, phi_D[i2], kappa_s, log_A_c, A_post_c,
+                                a_pool_c, log_p_O[i2], delta_c, lw_d, idx_k, v2 == v ? w : -1);
+                            lw += st.1;
+                            if (max(lw) == negative_infinity()) break;
+                            g_U = st.2;
+                            g_D = st.3;
+                            g_m = st.4;
+                        }
+                        l_w[w + 1] = log_sum_exp(lw);
+                    }
+                    p_event[v] = exp(l_w[2] - log_sum_exp(l_w));
+                }
                 if (p_end[v] >= p_start[v]) {
                     p_new[p_start[v]:p_end[v]] = pc[(p_start[v] - p0 + 1):(p_end[v] - p0 + 1)] * softmax(l_upto[i]');
                 }
