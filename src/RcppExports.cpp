@@ -70,6 +70,45 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// imputation_tables
+Rcpp::List imputation_tables(Rcpp::List subject_mats, int k);
+RcppExport SEXP _dinemites_imputation_tables(SEXP subject_matsSEXP, SEXP kSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type subject_mats(subject_matsSEXP);
+    Rcpp::traits::input_parameter< int >::type k(kSEXP);
+    rcpp_result_gen = Rcpp::wrap(imputation_tables(subject_mats, k));
+    return rcpp_result_gen;
+END_RCPP
+}
+// imputation_lookup
+SEXP imputation_lookup(Rcpp::List tables);
+RcppExport SEXP _dinemites_imputation_lookup(SEXP tablesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type tables(tablesSEXP);
+    rcpp_result_gen = Rcpp::wrap(imputation_lookup(tables));
+    return rcpp_result_gen;
+END_RCPP
+}
+// imputation_seen_probabilities
+Rcpp::NumericVector imputation_seen_probabilities(SEXP lookup, Rcpp::IntegerMatrix X, Rcpp::LogicalVector positive, int t, int k, int n_min);
+RcppExport SEXP _dinemites_imputation_seen_probabilities(SEXP lookupSEXP, SEXP XSEXP, SEXP positiveSEXP, SEXP tSEXP, SEXP kSEXP, SEXP n_minSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type lookup(lookupSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerMatrix >::type X(XSEXP);
+    Rcpp::traits::input_parameter< Rcpp::LogicalVector >::type positive(positiveSEXP);
+    Rcpp::traits::input_parameter< int >::type t(tSEXP);
+    Rcpp::traits::input_parameter< int >::type k(kSEXP);
+    Rcpp::traits::input_parameter< int >::type n_min(n_minSEXP);
+    rcpp_result_gen = Rcpp::wrap(imputation_seen_probabilities(lookup, X, positive, t, k, n_min));
+    return rcpp_result_gen;
+END_RCPP
+}
 // fit_likelihood
 Rcpp::List fit_likelihood(Rcpp::List data, Rcpp::List init, int iter, double tol_rel_obj, int threads, int refresh);
 RcppExport SEXP _dinemites_fit_likelihood(SEXP dataSEXP, SEXP initSEXP, SEXP iterSEXP, SEXP tol_rel_objSEXP, SEXP threadsSEXP, SEXP refreshSEXP) {
@@ -93,6 +132,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_dinemites_alleles_share_loci", (DL_FUNC) &_dinemites_alleles_share_loci, 2},
     {"_dinemites_every_group_has_all_alleles", (DL_FUNC) &_dinemites_every_group_has_all_alleles, 2},
     {"_dinemites_constant_within_groups", (DL_FUNC) &_dinemites_constant_within_groups, 2},
+    {"_dinemites_imputation_tables", (DL_FUNC) &_dinemites_imputation_tables, 2},
+    {"_dinemites_imputation_lookup", (DL_FUNC) &_dinemites_imputation_lookup, 1},
+    {"_dinemites_imputation_seen_probabilities", (DL_FUNC) &_dinemites_imputation_seen_probabilities, 6},
     {"_dinemites_fit_likelihood", (DL_FUNC) &_dinemites_fit_likelihood, 6},
     {NULL, NULL, 0}
 };

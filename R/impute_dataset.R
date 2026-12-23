@@ -106,7 +106,7 @@ impute_dataset <- function(dataset,
     if (verbose) {
         message("Generating matches")
     }
-    lookup <- imputation_lookup(imputation_tables(subject_mats, k))
+    tables <- imputation_tables(subject_mats, k)
     alleles <- sort(unique(as.character(dataset$allele)))
     allele_locus <- if ("locus" %in% colnames(dataset)) {
         match(as.character(dataset$locus[match(alleles, as.character(dataset$allele))]),
@@ -123,11 +123,18 @@ impute_dataset <- function(dataset,
     if (verbose) {
         message("Creating imputations")
     }
-    cl <- parallel::makeCluster(n_cores)
-    registerDoParallel(cl)
+    # %dorng% gives each imputation the same random stream on either backend
+    if (n_cores > 1) {
+        cl <- parallel::makeCluster(n_cores)
+        registerDoParallel(cl)
+        on.exit(parallel::stopCluster(cl), add = TRUE)
+    } else {
+        registerDoSEQ()
+    }
 
     results <- foreach(i = 1:n_imputations,
                        .packages = c('dinemites')) %dorng% {
+        lookup <- imputation_lookup(tables)
         imputed_vals <- integer(nrow(dataset))
         for (subject_mat in subject_mats) {
             imputed_mat <- impute_subject(
@@ -140,8 +147,6 @@ impute_dataset <- function(dataset,
         }
         imputed_vals
     }
-
-    parallel::stopCluster(cl)
 
     imputation_mat <- do.call(cbind, results)
 
@@ -239,105 +244,6 @@ imputation_visit_sizes <- function(subject_mats, allele_locus) {
     }))
 }
 
-# Per allele: 0 if not sequenced for the subject outside the window, 2 if
-# present at the nearest sequenced positive time point before or after the
-# window, and 1 otherwise
-imputation_outside <- function(X, window) {
-    sequenced <- which(colSums(X == 1) > 0)
-    before <- sequenced[sequenced < min(window)]
-    after <- sequenced[sequenced > max(window)]
-    adjacent <- logical(nrow(X))
-    if (length(before) > 0) adjacent <- adjacent | X[, max(before)] == 1
-    if (length(after) > 0) adjacent <- adjacent | X[, min(after)] == 1
-    as.integer(rowSums(X[, -window, drop = FALSE] == 1) > 0) +
-        as.integer(adjacent)
-}
-
-# For each window length L, counts of complete data allele windows by
-# presence bits, outside state (imputation_outside), sequenced-positive bits,
-# and missing (qPCR only) bits, where bit c corresponds to the c-th time point
-# of the window
-imputation_tables <- function(subject_mats, k) {
-    lapply(seq_len(k + 1), function(L) {
-        pow <- 2^(0:(L - 1))
-        windows <- list()
-        n <- 0
-        for (subject_mat in subject_mats) {
-            X <- subject_mat$X
-            n_times <- ncol(X)
-            col_missing <- X[1, ] == 2
-            col_positive <- colSums(X == 1) > 0
-            if (n_times < L || !any(col_positive)) next
-            for (i in seq_len(n_times - L + 1)) {
-                window <- i:(i + L - 1)
-                if (!any(col_positive[window])) next
-                in_window <- X[, window, drop = FALSE] == 1
-                code <- as.vector(in_window %*% pow) +
-                    imputation_outside(X, window) * 2^L
-                code_counts <- tabulate(code + 1, nbins = 3 * 2^L)
-                observed <- which(code_counts > 0)
-                n <- n + 1
-                windows[[n]] <- cbind(
-                    observed - 1 + 3 * 2^L *
-                        (sum(pow[col_positive[window]]) +
-                             2^L * sum(pow[col_missing[window]])),
-                    code_counts[observed])
-            }
-        }
-        if (n == 0) {
-            return(list(presence = integer(0), outside = integer(0),
-                        positive = integer(0), missing = integer(0),
-                        count = numeric(0)))
-        }
-        windows <- do.call(rbind, windows)
-        keys <- unique(windows[, 1])
-        counts <- as.vector(rowsum(windows[, 2], match(windows[, 1], keys),
-                                   reorder = FALSE))
-        rest <- keys %/% (3 * 2^L)
-        list(presence = as.integer(keys %% 2^L),
-             outside = as.integer((keys %/% 2^L) %% 3),
-             positive = as.integer(rest %% 2^L),
-             missing = as.integer(rest %/% 2^L),
-             count = counts)
-    })
-}
-
-# Returns a function giving c(probability present at position c_idx, number of
-# matching complete data windows) for one allele's window. A complete data
-# window matches if it agrees on presence and positivity wherever the query is
-# observed, has the position of interest sequenced and positive, and agrees
-# on the outside state.
-imputation_lookup <- function(tables) {
-    cache <- new.env(hash = TRUE)
-    function(pattern, positive, c_idx, outside) {
-        L <- length(pattern)
-        pow <- as.integer(2^(0:(L - 1)))
-        full <- as.integer(2^L - 1)
-        missing_bits <- sum(pow[pattern == 2])
-        presence_bits <- sum(pow[pattern == 1])
-        positive_bits <- sum(pow[positive & pattern != 2])
-        key <- paste(L, missing_bits, presence_bits, positive_bits, c_idx,
-                     outside)
-        cached <- cache[[key]]
-        if (!is.null(cached)) {
-            return(cached)
-        }
-        tab <- tables[[L]]
-        observed_bits <- bitwAnd(bitwNot(missing_bits), full)
-        other_missing_bits <- missing_bits - pow[c_idx]
-        matches <- tab$outside == outside &
-            bitwAnd(tab$positive, pow[c_idx]) > 0 &
-            bitwAnd(tab$missing, bitwAnd(bitwNot(other_missing_bits), full)) == 0 &
-            bitwAnd(tab$presence, observed_bits) == presence_bits &
-            bitwAnd(tab$positive, observed_bits) == positive_bits
-        total <- sum(tab$count[matches])
-        present <- sum(tab$count[matches & bitwAnd(tab$presence, pow[c_idx]) > 0])
-        result <- c(if (total > 0) present / total else NA_real_, total)
-        assign(key, result, envir = cache)
-        result
-    }
-}
-
 # Impute each qPCR-only time point of one subject in time order, treating every
 # earlier time point, imputed or sequenced, as observed. Alleles present at
 # any time point so far use their window probabilities; the remaining alleles
@@ -351,40 +257,12 @@ imputation_lookup <- function(tables) {
 # many alleles there as are kept.
 impute_subject <- function(X, lookup, k, n_min, singletons, visit_sizes,
                            allele_weight, allele_locus) {
-    n_times <- ncol(X)
     positive <- colSums(X == 1) > 0 | X[1, ] == 2
     for (t in which(X[1, ] == 2)) {
         keys <- imputation_neighbor_keys(X)
         candidates <- which(rowSums(X == 1) > 0)
-        windows <- lapply(k:1, function(current_k) {
-            max(1, t - floor(current_k / 2)):
-                min(n_times, t + floor(current_k / 2))
-        })
-        outsides <- lapply(windows, function(window) {
-            imputation_outside(X, window)
-        })
-        p_seen <- vapply(candidates, function(r) {
-            best <- c(NA_real_, 0)
-            for (i in seq_along(windows)) {
-                window <- windows[[i]]
-                result <- lookup(X[r, window], positive[window],
-                                 which(window == t), outsides[[i]][r])
-                if (length(window) > 1) {
-                    if (result[2] >= n_min) {
-                        return(result[1])
-                    }
-                    if (result[2] > best[2]) {
-                        best <- result
-                    }
-                } else if (best[2] == 0) {
-                    best <- result
-                }
-            }
-            if (best[2] == 0) {
-                stop("No complete data time points match a qPCR-only time point")
-            }
-            best[1]
-        }, numeric(1))
+        p_seen <- imputation_seen_probabilities(lookup, X, positive, t, k,
+                                                n_min)
         # Complete data time points that add an allele at a locus with alleles
         # not yet present for the subject
         pool <- setdiff(seq_len(nrow(X)), candidates)

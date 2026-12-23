@@ -21,6 +21,18 @@ constant_within_groups <- function(ids, columns) {
     .Call(`_dinemites_constant_within_groups`, ids, columns)
 }
 
+imputation_tables <- function(subject_mats, k) {
+    .Call(`_dinemites_imputation_tables`, subject_mats, k)
+}
+
+imputation_lookup <- function(tables) {
+    .Call(`_dinemites_imputation_lookup`, tables)
+}
+
+imputation_seen_probabilities <- function(lookup, X, positive, t, k, n_min) {
+    .Call(`_dinemites_imputation_seen_probabilities`, lookup, X, positive, t, k, n_min)
+}
+
 fit_likelihood <- function(data, init, iter, tol_rel_obj, threads, refresh) {
     .Call(`_dinemites_fit_likelihood`, data, init, iter, tol_rel_obj, threads, refresh)
 }
