@@ -22,8 +22,9 @@ plot_single_subject(
 \item{dataset}{A complete longitudinal dataset with columns \code{allele},
 \code{subject}, \code{time}, and \code{present}. To plot imputations,
 \code{probability_present} should be a column. To plot probabilities alleles
-are new, \code{probability_new} should be a column. To display allele
-prevalence, \code{prevalence} should be a column.}
+are new, \code{probability_new} should be a column, and to plot probabilities
+of new infections, \code{probability_new_infection} should be a column. To
+display allele prevalence, \code{prevalence} should be a column.}
 
 \item{treatments}{A data.frame of treatments with columns \code{subject} and
 \code{time}.}
@@ -55,10 +56,10 @@ allele is its own row and color, and points are connected if the same allele
 occurs repeatedly.
 If \code{probability_present} is a column, imputed alleles are shown with an
 opacity alpha equal to how often they were imputed.
-If \code{probability_new} is a column, the pan-locus new
-complexity of infection at each time is shown in a strip above the plot.
-If an \code{estimated_new_infections} matrix or data frame is provided,
-the plot title will include the estimated number of new infections.
+If \code{probability_new_infection} is a column, the probability of a new
+infection at each time is shown in a strip above the plot, and if an
+\code{estimated_new_infections} matrix or data frame is provided, the plot title
+will include the estimated number of new infections.
 Red dashes indicate a time point only known to be infection positive (i.e.,
 no sequencing).
 Blue dashes indicate treatment at that day if the \code{treatment} data frame
@@ -80,10 +81,13 @@ treatments <- data.frame(subject = c('A', 'B'),
 
 dataset <- fill_in_dataset(dataset_in)
 
-dataset$probability_new <-
-    determine_probabilities_simple(dataset)$probability_new
+probabilities_simple <- determine_probabilities_simple(dataset)
+dataset$probability_new <- probabilities_simple$probability_new
+dataset$probability_new_infection <-
+    probabilities_simple$probability_new_infection
 
-estimated_new_infections <- estimate_new_infections(dataset)
+estimated_new_infections <- estimate_new_infections(
+    dataset, dataset$probability_new_infection)
 
 plot_single_subject('A', dataset, treatments, estimated_new_infections)
 

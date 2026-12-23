@@ -18,8 +18,10 @@ observation of the allele.}
 }
 \value{
 A named list with (1) \code{probability_new} as a 0/1 vector of whether
-the corresponding allele in the dataset was from a new infection and (2)
-\code{fit} as \code{NULL} (for consistency with the other models).
+the corresponding allele in the dataset was from a new infection (NA if not
+present), (2) \code{probability_new_infection} as a 0/1 vector of whether any
+allele at the row's subject and time was from a new infection, and (3)
+\code{fit} as \code{NULL} (for consistency with the likelihood-based model).
 }
 \description{
 Determine whether an allele is new or persistent using a simple rule.
@@ -34,7 +36,9 @@ dataset <- data.frame(allele = rep(c('A', 'B', 'C', 'D', 'E'), 5),
     time = rep(1:5, each = 5),
     present = c(0,0,0,0,0, 1,0,0,1,0, 1,0,0,0,0, 1,0,0,0,0, 0,0,0,0,0))
 
-dataset$probability_new <-
-    determine_probabilities_simple(dataset)$probability_new
+probabilities_simple <- determine_probabilities_simple(dataset)
+dataset$probability_new <- probabilities_simple$probability_new
+dataset$probability_new_infection <-
+    probabilities_simple$probability_new_infection
 
 }

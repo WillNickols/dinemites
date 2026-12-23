@@ -23,21 +23,20 @@ to mark the start of the acute treatment phase, corresponding to when
 variants are being cleared but might still be detected.}
 
 \item{treatment_longitudinal_start}{Number of days after the treatment
-at which to mark the start of the longitudinal treatment phase, corresponding
+at which to mark the end of the acute treatment phase, corresponding
 to when cleared variants will no longer be detected.}
 }
 \value{
-The dataset with new columns \code{treatment_acute_infection} and
-\code{treatment_longitudinal_infection} (both 0/1) indicating that the infection
-was treated between \code{treatment_acute_start} (inclusive) and
-\code{treatment_longitudinal_start} (exclusive) times ago (acute) or at least
-\code{treatment_longitudinal_start} times ago (longitudinal).
-Columns for \code{persistent_infection} and \verb{lag_infection_[#]} will be set to 0
-after treatment until the next infection.
+The dataset with a new column \code{treatment} (0/1) indicating that the
+subject had an infection at an earlier time and its most recent treatment
+was either between \code{treatment_acute_start} (inclusive) and
+\code{treatment_longitudinal_start} (exclusive) times ago or earlier with no
+infection since the end of the acute phase.
 }
 \description{
-Add columns with indicators of whether there is acute or longitudinal
-(any previous) treatment for any allele.
+Add a column with an indicator of whether recent treatment may have cleared
+existing infections, for use as a persistence covariate of the
+likelihood-based model.
 }
 \examples{
 
@@ -49,8 +48,6 @@ treatments <- data.frame(subject = c('A'),
 
 dataset <- fill_in_dataset(dataset_in)
 dataset <- add_present_infection(dataset)
-dataset <- add_persistent_column(dataset)
-dataset <- add_lag_column(dataset)
 dataset <- add_treatment_infection(dataset, treatments)
 
 }

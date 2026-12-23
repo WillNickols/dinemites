@@ -4,7 +4,7 @@ Version: 0.0.1
 Authors@R: 
     person("William", "Nickols", , "willnickols@g.harvard.edu", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0001-8214-9746"))
-Description: DiNeMITeS implements a variety of models for distinguishing new from persistent infections in longitudinal, optionally multi-allele or multi-locus, malaria infection data.
+Description: DiNeMITeS implements models for distinguishing new from persistent infections in longitudinal, optionally multi-allele or multi-locus, malaria infection data.
 License: GPL (>= 3)
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -12,8 +12,8 @@ RoxygenNote: 7.3.2
 Biarch: true
 Depends: 
     R (>= 3.4.0)
-Imports: plyr, dplyr, reshape2, tidyr, posterior, instantiate, foreach, doParallel, ggplot2, parallel, ggnewscale, ggrepel, patchwork, doRNG
-Suggests: knitr, testthat (>= 2.1.0), rmarkdown, markdown, kableExtra, linkcomm
+Imports: plyr, dplyr, tidyr, instantiate, foreach, doParallel, ggplot2, parallel, ggnewscale, ggrepel, patchwork, doRNG
+Suggests: knitr, testthat (>= 2.1.0), rmarkdown, markdown, kableExtra
 VignetteBuilder: knitr
 LinkingTo: 
     BH (>= 1.66.0),

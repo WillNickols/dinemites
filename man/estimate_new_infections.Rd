@@ -4,21 +4,16 @@
 \alias{estimate_new_infections}
 \title{estimate_new_infections}
 \usage{
-estimate_new_infections(dataset, imputation_mat = NULL, probability_mat = NULL)
+estimate_new_infections(dataset, new_infection_mat)
 }
 \arguments{
-\item{dataset}{A complete longitudinal dataset with columns \code{allele},
-\code{subject}, \code{time}, \code{present} (0/1), and \code{probability_new}.}
+\item{dataset}{A complete longitudinal dataset with columns \code{subject} and
+\code{time}.}
 
-\item{imputation_mat}{If using imputations, the output of the function
-\code{impute_dataset}: a
-matrix with an equal number of rows to \code{dataset} and one column per
-imputed dataset.}
-
-\item{probability_mat}{If using imputations, a matrix with the same
-dimensions as \code{imputation_mat}
-with one column per imputed dataset containing the probability the allele
-was new if present.}
+\item{new_infection_mat}{The probabilities of a new infection at each row's
+subject and time (\code{probability_new_infection} from
+\code{determine_probabilities_likelihood} or \code{determine_probabilities_simple}),
+as a vector or as a matrix with one column per imputed dataset.}
 }
 \value{
 A data frame with row names corresponding to the subjects and
@@ -26,8 +21,8 @@ one column per imputed dataset (or a single column if not using
 imputations).
 }
 \description{
-Compute the total new infection events for each subject by identifying
-peaks in the pan-locus new alleles.
+Compute the total new infection events for each subject as the sum of the
+probabilities of a new infection at its time points.
 }
 \examples{
 
@@ -41,9 +36,7 @@ dataset_in <- data.frame(
 
 dataset <- fill_in_dataset(dataset_in)
 
-dataset$probability_new <-
-    determine_probabilities_simple(dataset)$probability_new
-
-estimate_new_infections(dataset)
+estimate_new_infections(dataset,
+    determine_probabilities_simple(dataset)$probability_new_infection)
 
 }

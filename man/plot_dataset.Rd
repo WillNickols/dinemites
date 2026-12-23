@@ -18,7 +18,8 @@ plot_dataset(
 \item{dataset}{A complete longitudinal dataset with columns \code{allele},
 \code{subject}, \code{time}, and \code{present}. To plot imputations,
 \code{probability_present} should be a column. To plot probabilities alleles
-are new, \code{probability_new} should be a column.}
+are new, \code{probability_new} should be a column, and to plot probabilities
+of new infections, \code{probability_new_infection} should be a column.}
 
 \item{treatments}{A data.frame of treatments with columns \code{subject} and
 \code{time}.}
@@ -56,8 +57,10 @@ treatments <- data.frame(subject = c('A', 'B'),
 
 dataset <- fill_in_dataset(dataset_in)
 
-dataset$probability_new <-
-    determine_probabilities_simple(dataset)$probability_new
+probabilities_simple <- determine_probabilities_simple(dataset)
+dataset$probability_new <- probabilities_simple$probability_new
+dataset$probability_new_infection <-
+    probabilities_simple$probability_new_infection
 
 plot_dataset(dataset, treatments)
 

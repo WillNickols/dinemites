@@ -320,56 +320,22 @@ precision. Imputing more than 50 datasets is typically unnecessary.
 
 ### 3.3 Setting up covariates {#setting-up-covariates}
 
-DINEMITES includes three models for distinguishing old from persistent
-infections: a Bayesian model, a clustering model, and a simple model. The simple
-model and clustering model do not use information beyond allele presence
-and absence patterns, but the
-Bayesian model relies on modeling the rate at which infections occur newly
-and after previous infections. To this end, we can include a variety of 
-covariates that affect the probability an infection will be observed at a
-given time for a given subject. The following functions add columns of
-covariates for each imputed dataset:
+DINEMITES includes two models for distinguishing new from persistent
+infections: a likelihood-based model and a simple model. The simple model does
+not use information beyond allele presence and absence patterns, but the
+likelihood-based model can include covariates of two types. **General covariates** affect the probability of a
+new infection (e.g., the season or LLIN usage), and **persistence covariates**
+affect the probability that existing infections persist (e.g., treatment).
+The following functions add columns for each imputed dataset:
 
 1. `add_present_infection`: Adds an indicator of whether there is an infection
-from any allele.
-2. `add_persistent_column`: Adds an indicator of whether there has been an
-infection with each row's allele before that row's time. This corresponds to the
-intuition that the probability of observing an allele at any point in the
-future might be higher than at baseline because the parasite might still be
-present, even after a long gap.
-3. `add_persistent_infection`: Adds an indicator of whether there has been an
-infection from any allele before that row's time.
-4. `add_lag_column`: Adds an indicator of whether there has been an infection
-with each row's allele in the last `30` (default) days. This corresponds to the
-intuition that the probability of observing an allele shortly after previously
-observing the allele is higher than the probability of observing it at baseline 
-because the parasite is likely still present. 
-5. `add_lag_infection`: Adds an indicator of whether there has been an infection
-with any allele in the last `30` (default) days.
-6. `add_treatment_column`: Adds indicators of whether there was treatment
-for the row's allele between 1 and 10 days ago (default) for the 
-`treatment_acute` column and 10 or more days ago (default) for the
-`treatment_longitudinal` column. This also sets the `persistent` and `lag_30`
-columns generated in (2) and (4) to 0 after treatment. This corresponds
-to the intuition that being treated should clear out parasites and therefore
-return the person to having no infections. However, the new columns allow
-the Bayesian model to account for incomplete clearance either shortly after
-or substantially after treatment.
-7. `add_treatment_infection`: Adds indicators of whether there was treatment
-for any allele between 1 and 10 days ago (default) for the 
-`treatment_acute_infection` column and 10 or more days ago (default) for the
-`treatment_longitudinal_infection` column. This also sets the 
-`persistent_infection` and `lag_infection_30`
-columns generated in (3) and (5) to 0 after treatment.
-
-For each of these functions, the `column` version is specific to the allele 
-(i.e., was this allele observed recently?) while the `infection` version
-applies to an infection by any allele (i.e., was any infection observed
-recently?). The functions `add_persistent_[column/infection]` should only be 
-called once, but `add_lag_[column/infection]` can be called multiple times
-with different `lag_time` parameters to specify different time intervals
-over which there might be different probabilities of observing a persistent
-allele (e.g., 30, 60, and 90 days).
+from any allele, which the likelihood-based model requires.
+2. `add_treatment_infection`: Adds a `treatment` indicator that the subject
+had an infection at an earlier time point and its most recent treatment was
+either at least 1 but less than 10 days ago (default) or earlier with no
+infection detected since the end of those 10 days. This corresponds to the
+intuition that treatment likely clears existing infections, and using it as a
+persistence covariate lets the model estimate how often it does.
 
 ```{r}
 suppressPackageStartupMessages(library(doParallel))
@@ -391,11 +357,6 @@ datasets <- foreach(i = 1:n_imputations,
     # Add all covariates for that imputed dataset
     dataset_tmp <- dataset_tmp %>%
         add_present_infection() %>%
-        add_persistent_column() %>%
-        add_persistent_infection() %>%
-        add_lag_column() %>%
-        add_lag_infection() %>%
-        add_treatment_column(treatments = treatments) %>%
         add_treatment_infection(treatments = treatments)
     
     dataset_tmp
@@ -406,11 +367,11 @@ stopCluster(cl)
 
 ### 3.4 Running models {#running-models}
 
-New infections can be identified with three models that assign a
+New infections can be identified with two models that assign a
 probability (including 0 or 1) to each observed allele of being from a new
-infection. Except for the Bayesian model in the non-default drop-out mode
-(explained later), these models give the probability each observed allele is 
-from a new
+infection (`probability_new`) and to each time point of having a new infection
+(`probability_new_infection`). These models give the probability each
+observed allele is from a new
 infection relative to its last observation (if any). That is, if a single 
 infection spans two visits but an allele is only observed on the second
 visit, this allele will be classified as new rather than persistent (though
@@ -422,122 +383,79 @@ persistent).
 The first model for distinguishing new from persistent infections is a
 simple rule that counts an allele as persistent if it has been observed in
 both the `n_lags` most recent samples (e.g., visits) and the `t_lag` most
-recent times (e.g., days). Otherwise, it is counted as new.
+recent times (e.g., days). Otherwise, it is counted as new. A time point
+has a new infection if any of its alleles is new.
 
 ```{r}
 n_cores <- ifelse(detectCores() > 1, 2, 1)
 cl <- makeCluster(n_cores)
 registerDoParallel(cl)
 
-# Run the simple model for each dataset and store the probabilities
-# in a matrix, one column for each imputation
-probabilities_simple_mat <-
+# Run the simple model for each dataset
+probabilities_simple <-
     foreach(i = 1:n_imputations, 
-            .combine = cbind, 
             .packages = c('dinemites', 'dplyr')) %dopar% {
-    probabilities_simple <- determine_probabilities_simple(datasets[[i]])
-    probabilities_simple$probability_new
+    determine_probabilities_simple(datasets[[i]])
 }
 
 stopCluster(cl)
+
+# Store the probabilities in matrices, one column for each imputation
+probabilities_simple_mat <-
+    sapply(probabilities_simple, `[[`, "probability_new")
+new_infection_simple_mat <-
+    sapply(probabilities_simple, `[[`, "probability_new_infection")
 ```
 
-#### Bayesian model
+#### Likelihood-based model
 
 The second model for distinguishing new from persistent infections is a
-Bayesian model that models the rate at which new infections are acquired and
-the rate at which any infections (both new and persistent) 
-are acquired and uses laws
-of conditional probability to find the probability each allele is new. The
-model is parameterized with **general covariates** that affect the rate at which
-new infections are acquired (the season, LLIN usage, etc.) and **persistence
-covariates** that affect how likely a persistent infection is to be observed
-again (whether the allele has ever been observed, has been observed in the
-last 30 days, etc.). A model is fit in Stan, and the posterior coefficient
-draws are used to estimate the probability each allele is new. **The model
-will run with covariates taking on any values, but the model fits much faster
-when the covariates take only one of a few values** (e.g., 0/1 indicators)
-by collapsing redundant observations in the likelihood function.
+likelihood-based model that follows which alleles each subject carries over
+time. At each time point, existing infections persist or clear, a new
+infection can arrive, and each carried allele is detected or missed by
+sequencing. Because it models missed detections, the model can recognize an
+allele that reappears after a few undetected time points as persistent. The
+model uses the general and persistence covariates from
+[section 3.3](#setting-up-covariates) and the time between time points, and it
+is fit by maximum likelihood in Stan. It gives the probability each detected
+allele is new (`probability_new`) and the probability of a new infection at
+each time point (`probability_new_infection`).
 
-This model uses the covariates created in [section 3.3](#setting-up-covariates)
-and should take a few minutes to run. The fit probabilities can also be
-read in from 
-`system.file(package = "dinemites", "extdata", "probabilities_bayesian_mat.tsv")`.
-
-*Note: The Bayesian model can be run with `drop_out = TRUE` to allow alleles
-to be classified as persistent even if they have never been observed before
-due to sequencing drop-out. This is primarily intended for cases in which the
-estimated sequencing drop-out is above 50%, which can be estimated with
-`estimate_drop_out`.*
+The fit probabilities can also be read in from 
+`system.file(package = "dinemites", "extdata", "probabilities_likelihood_mat.tsv")`
+and
+`system.file(package = "dinemites", "extdata", "new_infection_likelihood_mat.tsv")`.
 
 ```{r}
-estimate_drop_out(dataset_after_imputation)
-
 if (instantiate::stan_cmdstan_exists()) {
     n_cores <- ifelse(detectCores() > 1, 2, 1)
     cl <- makeCluster(n_cores)
     registerDoParallel(cl)
     
-    probabilities_bayesian_mat <-
+    probabilities_likelihood <-
         foreach(i = 1:n_imputations, 
-                .combine = cbind, 
                 .packages = c('dinemites', 'dplyr')) %dorng% {
-        probabilities_bayesian <- determine_probabilities_bayesian(
+        determine_probabilities_likelihood(
             dataset = datasets[[i]],
-            infection_persistence_covariates =
-                c("persistent_infection",
-                  "lag_infection_30",
-                  "treatment_acute_infection",
-                  "treatment_longitudinal_infection"),
-            infection_general_covariates =
-                c("season"),
-            alleles_persistence_covariates =
-                c("persistent",
-                  "lag_30",
-                  "treatment_acute",
-                  "treatment_longitudinal"))
-        
-        probabilities_bayesian$probability_new
+            general_covariates = c("season"),
+            persistence_covariates = c("treatment"))
         }
     
     stopCluster(cl)
+    
+    probabilities_likelihood_mat <-
+        sapply(probabilities_likelihood, `[[`, "probability_new")
+    new_infection_likelihood_mat <-
+        sapply(probabilities_likelihood, `[[`, "probability_new_infection")
 } else {
-    probabilities_bayesian_mat <- read.csv(system.file(package = "dinemites",
+    probabilities_likelihood_mat <- read.csv(system.file(package = "dinemites",
             "extdata",
-            "probabilities_bayesian_mat.tsv"), 
+            "probabilities_likelihood_mat.tsv"), 
         header = FALSE, 
         sep="\t")
-}
-```
-
-#### Clustering model
-
-The third model for distinguishing new from persistent infections is a 
-clustering model that, for each subject, clusters alleles according to
-co-occurrence, finds optimal probabilities each allele is present in each 
-cluster and each cluster is present at each time point, and uses these to 
-calculate the probability an allele is new.
-
-```{r}
-if (instantiate::stan_cmdstan_exists() && requireNamespace("linkcomm", quietly = TRUE)) {
-    n_cores <- ifelse(detectCores() > 1, 2, 1)
-    cl <- makeCluster(n_cores)
-    registerDoParallel(cl)
-    
-    probabilities_clustering_mat <-
-        foreach(i = 1:n_imputations, 
-                .combine = cbind, 
-                .packages = c('dinemites', 'dplyr')) %dorng% {
-            probabilities_clustering <- 
-                determine_probabilities_clustering(dataset = datasets[[i]])
-            probabilities_clustering$probability_new
-    }
-
-    stopCluster(cl)
-} else {
-    probabilities_clustering_mat <- read.csv(system.file(package = "dinemites",
+    new_infection_likelihood_mat <- read.csv(system.file(package = "dinemites",
             "extdata",
-            "probabilities_clustering_mat.tsv"), 
+            "new_infection_likelihood_mat.tsv"), 
         header = FALSE, 
         sep="\t")
 }
@@ -559,18 +477,12 @@ the number of alleles, and the number of time points per subject. It should
 take less than 1 minute (per imputed dataset) for 100 alleles, 200 subjects, 
 and 20 time points per subject, and it is unlikely to be the most 
 computationally intensive step.
-* Bayesian model: The Bayesian model scales linearly with the number of alleles
-and the number of formula variables and up to linearly with the number of
-subjects and the number of time points per subject. It should
-take about an hour (per imputed dataset) for 100 alleles, 200 subjects, 
-20 time points per subject, and 4 formula variables, and it is likely to be the
-most computationally intensive step. Running imputed datasets in parallel is 
-strongly recommended, and filtering out rare alleles can help substantially.
-* Clustering model: The clustering model scales linearly with the number of 
-subjects, the number of alleles, and the number of time points per subject. It 
-should take less than 5 minutes (per imputed dataset) for 100 alleles, 200 
-subjects, and 20 time points per subject, and it is unlikely to be the most 
-computationally intensive step.
+* Likelihood-based model: The likelihood-based model scales linearly with the
+number of subjects and the number of time points per subject, and the work for
+each subject grows with the number of alleles ever detected in it. It should
+take less than a minute (per imputed dataset) for 650 subjects, 550 alleles,
+and 9 time points per subject using 8 threads (`threads = 8`). Running imputed
+datasets in parallel is recommended.
 
 ## 4. Analyzing results {#analyzing-results}
 
@@ -581,35 +493,35 @@ First, we will add the probabilities to the dataset with the function
 to add are valid and then adds on the (average) probability of the allele being
 new (given that it is present, if using imputations):
 ```{r}
-dataset_with_clustering <- add_probability_new(dataset_after_imputation, 
-                               probabilities_clustering_mat, 
-                               'probability_clustering')
+dataset_with_simple <- add_probability_new(dataset_after_imputation, 
+                               probabilities_simple_mat, 
+                               'probability_simple')
 
-dataset_with_bayesian <- add_probability_new(dataset_with_clustering, 
-                               probabilities_bayesian_mat, 
-                               'probability_bayesian')
+dataset_with_likelihood <- add_probability_new(dataset_with_simple, 
+                               probabilities_likelihood_mat, 
+                               'probability_likelihood')
 ```
 
 We want one consensus probability rather than two columns of probabilities,
 so we will use `merge_probability_columns` to combine the results from
-the Bayesian model and the clustering model. This function takes the average
-of the probabilities within the threshold (`0.3` by default) and allows
+the likelihood-based model and the simple model. This function takes the
+average of the probabilities within the threshold (`0.3` by default) and allows
 us to select probabilities manually if they are sufficiently discordant.
 To ensure this file knits, we will just set `probability_new` to the
-Bayesian probabilities, but when run in an interactive session (e.g., Rstudio),
+likelihood-based probabilities, but when run in an interactive session (e.g., Rstudio),
 running `merge_probability_columns` will display each discordant row and a plot
 highlighting the discordant value and ask the user to choose a probability. To
 try this, copy the chunk with `merge_probability_columns` into the console
 and run it.
 
 ```{r}
-dataset_with_probability_new <- dataset_with_bayesian %>% 
-    dplyr::mutate(probability_new = probability_bayesian)
+dataset_with_probability_new <- dataset_with_likelihood %>% 
+    dplyr::mutate(probability_new = probability_likelihood)
 ```
 
 ```{r, eval = FALSE}
-dataset_with_probability_new <- merge_probability_columns(dataset_with_bayesian, 
-    c('probability_clustering', 'probability_bayesian'), 
+dataset_with_probability_new <- merge_probability_columns(dataset_with_likelihood, 
+    c('probability_simple', 'probability_likelihood'), 
     threshold = 0.3)
 ```
 
@@ -657,27 +569,24 @@ compute_molFOI(dataset_with_probability_new, method = 'sum_then_max') %>%
 
 *Note: The molFOI is computed from the probability each allele is
 present and new, averaged over the imputed datasets if necessary. Therefore,
-manually merging probabilities (e.g., [section 4.2](#merging-probabilities))
+manually merging probabilities (e.g., [section 4.1](#merging-probabilities))
 after running `add_probability_new` will affect the molFOI.*
 
 ### 4.3 New infections {#new-infections}
 
 Additionally, the number of new infections can be estimated based on the
-sequencing data. The number of new infections is estimated by counting
-the number of peaks in the pan-locus new complexity
-of infection and then accounting for the
-maximum and minimum novelty throughout the peaks. Sometimes, the estimated
-new infections might appear unexpectedly high, but this is typically because
-there are many time points with moderate-low probabilities of new infections
-that add up. We estimate the number of new infections with 
-`estimate_new_infections`. When using imputations, this function requires
-the matrix of imputed values and the matrix of determined probabilities since
-it estimates the new infections from each imputed dataset.
+sequencing data. The number of new infections for each subject is the sum of
+its probabilities of a new infection at each time point, computed with
+`estimate_new_infections` for each imputed dataset. With the likelihood-based
+model, these are the model's probabilities of a new infection. With the simple
+model, these are 1 at time points with a new allele and 0 otherwise.
+Sometimes, the estimated new infections from the likelihood-based model might
+appear unexpectedly high, but this is typically because there are many time
+points with moderate-low probabilities of new infections that add up.
 
 ```{r}
-estimated_new_infections <- estimate_new_infections(dataset_with_probability_new, 
-                        imputation_mat = imputed_datasets, 
-                        probability_mat = probabilities_bayesian_mat)
+estimated_new_infections <- estimate_new_infections(
+    dataset_with_probability_new, new_infection_likelihood_mat)
 
 data.frame(subject = rownames(estimated_new_infections),
            new_infections = rowMeans(estimated_new_infections)) %>%
@@ -686,11 +595,10 @@ data.frame(subject = rownames(estimated_new_infections),
     kableExtra::kable_styling("striped", full_width = F, position = 'center')
 ```
 
-*Note: The total new infections are computed from each imputed dataset
-separately. Therefore, if probabilities are to be merged manually
-(e.g., [section 4.2](#merging-probabilities)), this must be
-done for every imputed dataset separately, the results must be stored in one
-matrix, and `estimated_new_infections` can then be run.*
+*Note: The new infections are computed from each model's probabilities of a
+new infection at each time point, so manually merging the probabilities each
+allele is new (e.g., [section 4.1](#merging-probabilities)) does not affect
+them.*
 
 ### 4.4 Data visualization {#data-visualization}
 
@@ -704,9 +612,14 @@ before, red lines indicate qPCR-only time points, and blue lines indicate
 treatment. Black dots indicate the allele was new with a probability >50\%.
 Open dotes indicate the allele was new with a probability <50\%. If the dots 
 are not annotated, the probabilities are >80\% or <20\% respectively, and all 
-other dots are annotated with their probabilities of being new.
+other dots are annotated with their probabilities of being new. The strip
+above each plot shows the probability of a new infection at each time point,
+averaged over the imputed datasets.
 
 ```{r, fig.align='center', fig.width=8, fig.height=4, message=FALSE}
+dataset_with_probability_new$probability_new_infection <-
+    rowMeans(new_infection_likelihood_mat)
+
 all_plots <- plot_dataset(dataset_with_probability_new, 
                           treatments, 
                           estimated_new_infections,

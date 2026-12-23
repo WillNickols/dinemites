@@ -13,8 +13,10 @@
 #' @param t_lag Number of most recent times to check for a previous
 #' observation of the allele.
 #' @return A named list with (1) `probability_new` as a 0/1 vector of whether
-#' the corresponding allele in the dataset was from a new infection and (2)
-#' `fit` as `NULL` (for consistency with the other models).
+#' the corresponding allele in the dataset was from a new infection (NA if not
+#' present), (2) `probability_new_infection` as a 0/1 vector of whether any
+#' allele at the row's subject and time was from a new infection, and (3)
+#' `fit` as `NULL` (for consistency with the likelihood-based model).
 #' @examples
 #'
 #' dataset <- data.frame(allele = rep(c('A', 'B', 'C', 'D', 'E'), 5),
@@ -22,8 +24,10 @@
 #'     time = rep(1:5, each = 5),
 #'     present = c(0,0,0,0,0, 1,0,0,1,0, 1,0,0,0,0, 1,0,0,0,0, 0,0,0,0,0))
 #'
-#' dataset$probability_new <-
-#'     determine_probabilities_simple(dataset)$probability_new
+#' probabilities_simple <- determine_probabilities_simple(dataset)
+#' dataset$probability_new <- probabilities_simple$probability_new
+#' dataset$probability_new_infection <-
+#'     probabilities_simple$probability_new_infection
 #'
 #' @import dplyr
 #'
@@ -52,7 +56,9 @@ determine_probabilities_simple <- function(dataset,
     }
 
     if (nrow(dataset) == 0) {
-        return(list(probability_new = numeric(0), fit = NULL))
+        return(list(probability_new = numeric(0),
+                    probability_new_infection = numeric(0),
+                    fit = NULL))
     }
 
     group <- subject_allele_group(dplyr::ungroup(dataset))
@@ -78,548 +84,305 @@ determine_probabilities_simple <- function(dataset,
 
     probabilities <- ifelse(present,
                             ifelse(lag_present & recent_present, 0, 1), NA)
+    probabilities_new_infection <- stats::ave(
+        as.numeric(present & !(lag_present & recent_present)),
+        dataset$subject, dataset$time, FUN = max)
 
-    return(list(probability_new = probabilities, fit = NULL))
+    return(list(probability_new = probabilities,
+                probability_new_infection = probabilities_new_infection,
+                fit = NULL))
 }
 
-#' determine_probabilities_bayesian
+#' determine_probabilities_likelihood
 #'
-#' Determine whether an allele is new or persistent using a Bayesian model.
-#' A Bayesian model is parameterized with general and persistence covariates
-#' to model the probability an infection (overall and allele-specific) is
-#' present. The model is fit in Stan, and the parameters are used to estimate
-#' the probability each allele is new.
+#' Determine whether an allele is new or persistent using the likelihood-based
+#' model. The model follows which alleles each subject carries over time: at
+#' each time point, existing carriage persists or clears, a new infection can
+#' arrive, and each carried allele is detected or missed. The model is fit by
+#' maximum likelihood in Stan, and the fit gives the probability each detected
+#' allele is new and the probability of a new infection at each time point.
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, `present`, and `present_infection`.
-#' @param infection_persistence_covariates A character vector of column names
-#' in the dataset corresponding to covariates that increase only the
-#' probability of an infection being present due to a persistent infection.
-#' @param infection_general_covariates A character vector of column names
-#' in the dataset corresponding to covariates that increase the
-#' probability of a new infection being present
-#' @param alleles_persistence_covariates A character vector of column names
-#' in the dataset corresponding to covariates that increase only the
-#' probability of an allele being present due to a persistent infection.
-#' At least one is required.
-#' @param chains Number of chains for the Stan model
-#' @param parallel_chains Number of parallel chains for the Stan model
-#' @param iter_warmup Number of warm-up steps for the Stan model
-#' @param iter_sampling Number of sampling steps for the Stan model
-#' @param refresh Stan updates will be printed every `refresh` steps
-#' @param adapt_delta Stan's `adapt_delta` parameter
+#' `subject`, `time`, `present`, and `present_infection`. Positive time points
+#' without genotyping (`present == 2`) must be imputed first.
+#' @param general_covariates A character vector of column names in the dataset
+#' corresponding to covariates that affect the probability of a new infection
+#' (e.g., season).
+#' @param persistence_covariates A character vector of column names in the
+#' dataset corresponding to covariates that affect the probability that
+#' existing carriage persists (e.g., treatment).
+#' @param threads Number of threads used to compute the likelihood
+#' @param iter Maximum number of optimizer iterations
+#' @param tol_rel_obj Relative objective tolerance of the optimizer
+#' @param refresh Stan updates will be printed every `refresh` iterations
+#' (0 for none)
 #' @param seed Random seed for Stan
-#' @param drop_out Whether to use a model that allows alleles to be called
-#' persistent despite having never been previously observed due to sequencing
-#' drop-out. This is recommended if more than 50% of the alleles have dropped
-#' out.
 #' @return A named list with (1) `probability_new` as a vector of the
 #' probabilities the corresponding alleles in the dataset were from new
-#' infections and (2) `fit` as the Stan model output.
+#' infections (NA if not present), (2) `probability_new_infection` as a vector
+#' of the probabilities a new infection arrived at the row's subject and time,
+#' and (3) `fit` as the Stan optimization output.
 #' @import dplyr
-#' @importFrom  stats plogis
 #'
-determine_probabilities_bayesian <- function(dataset,
-                                    infection_persistence_covariates = NULL,
-                                    infection_general_covariates = NULL,
-                                    alleles_persistence_covariates = NULL,
-                                    chains = 1,
-                                    parallel_chains = 1,
-                                    iter_warmup = 500,
-                                    iter_sampling = 500,
-                                    refresh = 100,
-                                    adapt_delta = 0.9,
-                                    seed = 1,
-                                    drop_out = FALSE) {
+determine_probabilities_likelihood <- function(dataset,
+                                               general_covariates = NULL,
+                                               persistence_covariates = NULL,
+                                               threads = 1,
+                                               iter = 10000,
+                                               tol_rel_obj = 1e6,
+                                               refresh = 0,
+                                               seed = 1) {
     if (any(!c("allele", "subject", "time", "present", "present_infection") %in%
             colnames(dataset))) {
         stop("dataset must contain the columns:
              allele, subject, time, present, present_infection")
     }
 
-    if (is.null(alleles_persistence_covariates)) {
-        stop("alleles_persistence_covariates must contain at least one column")
-    }
-
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
     if (any(!dataset$present %in% c(0,1))) {
-        stop("present column must be 0/1")
+        stop("present column must be 0/1 (impute positive time points without
+             genotyping first)")
     }
 
-    if (!is.null(infection_persistence_covariates) &&
-        !is.numeric(c(unlist(dataset[infection_persistence_covariates])))) {
-        stop("infection_persistence_covariates columns must be numeric")
+    covariates <- c(general_covariates, persistence_covariates)
+    if (!is.null(covariates) &&
+        !is.numeric(c(unlist(dataset[covariates])))) {
+        stop("general_covariates and persistence_covariates columns must be
+             numeric")
     }
 
-    if (!is.null(infection_general_covariates) &&
-        !is.numeric(c(unlist(dataset[infection_general_covariates])))) {
-        stop("infection_general_covariates columns must be numeric")
-    }
-
-    if (!is.null(alleles_persistence_covariates) &&
-        !is.numeric(c(unlist(dataset[alleles_persistence_covariates])))) {
-        stop("alleles_persistence_covariates columns must be numeric")
-    }
-
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
-        dplyr::arrange(.data$time, .data$subject, .data$allele)
-
-    infection_covariates <-
-        c(infection_persistence_covariates, infection_general_covariates)
-    if (nrow(dplyr::distinct(dataset[c("subject", "time",
-                                       infection_covariates)])) !=
+    if (nrow(dplyr::distinct(dataset[c("subject", "time", covariates)])) !=
         nrow(dplyr::distinct(dataset[c("subject", "time")]))) {
-        stop("dataset not valid: infection_persistence_covariates and
-             infection_general_covariates should be the same
-             at a subject-time")
+        stop("dataset not valid: general_covariates and persistence_covariates
+             should be the same at a subject-time")
     }
 
-    if (nrow(dataset) == 0) {
-        return(list(probability_new = numeric(0), fit = NULL))
+    if (!any(dataset$present == 1)) {
+        return(list(probability_new = rep(NA_real_, nrow(dataset)),
+                    probability_new_infection = rep(0, nrow(dataset)),
+                    fit = NULL))
     }
 
-    dataset$allele <- factor(dataset$allele)
-
-    stan_data <- bayesian_stan_data(dataset,
-                                    infection_persistence_covariates,
-                                    infection_general_covariates,
-                                    alleles_persistence_covariates)
-
-    # Compile the model
-    if (!drop_out) {
-        mod <- instantiate::stan_package_model(
-            name = "model_infection_probabilities_bayesian",
-            package = "dinemites")
-    } else {
-        mod <- instantiate::stan_package_model(
-            name = "model_infection_probabilities_bayesian_drop_out",
-            package = "dinemites")
-    }
-
-
-    # Fit the model
-    fit <- mod$sample(
-        data = stan_data,
-        chains = chains,
-        parallel_chains = parallel_chains,
-        iter_warmup = iter_warmup,
-        iter_sampling = iter_sampling,
-        seed = seed,
-        adapt_delta = adapt_delta,
-        refresh = refresh
-    )
-
-    probabilities_new <- bayesian_probabilities_new(
-        posterior::as_draws_matrix(fit$draws()),
-        dataset,
-        infection_persistence_covariates,
-        infection_general_covariates,
-        alleles_persistence_covariates,
-        drop_out)
-    probabilities_new <-
-        probabilities_new[order(dataset$original_row_ordering)]
-
-    return(list(probability_new = probabilities_new, fit = fit))
-}
-
-# Stan data with rows collapsed to unique covariate patterns. The infection
-# term uses one row per pattern of infection covariates (counting
-# subject-times), and the allele term uses one row per pattern of allele and
-# covariates among subject-times with an infection (counting alleles present).
-bayesian_stan_data <- function(dataset,
-                               infection_persistence_covariates,
-                               infection_general_covariates,
-                               alleles_persistence_covariates) {
-    infection_covariates <-
-        c(infection_general_covariates, infection_persistence_covariates)
-
-    infection_patterns <- dataset %>%
-        dplyr::distinct(dplyr::across(all_of(
-            c("subject", "time", "present_infection", infection_covariates)))) %>%
-        dplyr::group_by(dplyr::across(all_of(infection_covariates))) %>%
-        dplyr::summarise(z_present = sum(.data$present_infection),
-                         z_total = dplyr::n(), .groups = "drop")
-
-    allele_patterns <- dataset %>%
-        dplyr::filter(.data$present_infection == 1) %>%
-        dplyr::group_by(dplyr::across(all_of(
-            c("allele", infection_covariates,
-              alleles_persistence_covariates)))) %>%
-        dplyr::summarise(y_present = sum(.data$present),
-                         y_total = dplyr::n(), .groups = "drop")
-
-    list(
-        N_infection = nrow(infection_patterns),
-        N = nrow(allele_patterns),
-        K_infection_general = length(infection_general_covariates),
-        K_infection_persistent = length(infection_persistence_covariates),
-        K_alleles_persistent = length(alleles_persistence_covariates),
-        J = nlevels(dataset$allele),
-        X_infection_general_z =
-            as.matrix(infection_patterns[infection_general_covariates]),
-        X_infection_persistent_z =
-            as.matrix(infection_patterns[infection_persistence_covariates]),
-        z_present = infection_patterns$z_present,
-        z_total = infection_patterns$z_total,
-        X_infection_general =
-            as.matrix(allele_patterns[infection_general_covariates]),
-        X_infection_persistent =
-            as.matrix(allele_patterns[infection_persistence_covariates]),
-        X_alleles_persistent =
-            as.matrix(allele_patterns[alleles_persistence_covariates]),
-        group = as.numeric(allele_patterns$allele),
-        y_present = allele_patterns$y_present,
-        y_total = allele_patterns$y_total
-    )
-}
-
-# Posterior mean probability each row of the dataset is from a new infection
-# (NA if the allele is not present), computed once per unique covariate pattern
-bayesian_probabilities_new <- function(draws,
-                                       dataset,
-                                       infection_persistence_covariates,
-                                       infection_general_covariates,
-                                       alleles_persistence_covariates,
-                                       drop_out) {
-    columns_for_reducing <-
-        c("allele", infection_general_covariates,
-          infection_persistence_covariates, alleles_persistence_covariates)
-    dataset_reduced <- dataset %>%
-        dplyr::filter(.data$present == 1) %>%
-        dplyr::distinct(dplyr::across(all_of(columns_for_reducing)))
-
-    n_draws <- nrow(draws)
-    draw_block <- function(parameter_names) {
-        matrix(as.vector(draws[, parameter_names, drop = FALSE]),
-               nrow = n_draws, ncol = length(parameter_names))
-    }
-    vector_names <- function(name, n) {
-        paste0(name, "[", seq_len(n), "]")[seq_len(n)]
-    }
-    J <- nlevels(dataset$allele)
-    group <- as.numeric(dataset_reduced$allele)
-    X_infection_general <-
-        as.matrix(dataset_reduced[infection_general_covariates])
-    X_infection_persistent <-
-        as.matrix(dataset_reduced[infection_persistence_covariates])
-    X_alleles_persistent <-
-        as.matrix(dataset_reduced[alleles_persistence_covariates])
-
-    logit_p_new_infection <- as.vector(draws[, "alpha_infection"]) +
-        draw_block(vector_names("beta_infection_general",
-                                length(infection_general_covariates))) %*%
-        t(X_infection_general)
-    logit_p_any_infection <- logit_p_new_infection +
-        draw_block(vector_names("beta_infection_persistent",
-                                length(infection_persistence_covariates))) %*%
-        t(X_infection_persistent)
-    p_new_infection <- plogis(logit_p_new_infection)
-    # p_old_infection = 1 - (1 - p_any_infection) / (1 - p_new_infection)
-    p_old_infection <- -expm1(
-        plogis(logit_p_any_infection, lower.tail = FALSE, log.p = TRUE) -
-            plogis(logit_p_new_infection, lower.tail = FALSE, log.p = TRUE))
-
-    p_allele_if_new <- plogis(
-        draw_block(vector_names("alpha_alleles_new", J))[, group, drop = FALSE])
-
-    logit_p_allele_if_old <- 0
-    for (k in seq_along(alleles_persistence_covariates)) {
-        beta_k <- draw_block(paste0("beta_alleles_old[", seq_len(J), ",", k,
-                                    "]"))
-        logit_p_allele_if_old <- logit_p_allele_if_old +
-            beta_k[, group, drop = FALSE] *
-            rep(X_alleles_persistent[, k], each = n_draws)
-    }
-    has_history <- matrix(rep(rowSums(abs(X_alleles_persistent)) > 0,
-                              each = n_draws), nrow = n_draws)
-    if (drop_out) {
-        p_allele_if_old_missed <- p_allele_if_new *
-            draw_block(vector_names("drop_out", J))[, group, drop = FALSE]
-    } else {
-        p_allele_if_old_missed <- 0
-    }
-    p_allele_if_old <- ifelse(has_history, plogis(logit_p_allele_if_old),
-                              p_allele_if_old_missed)
-
-    p_allele_new <- p_allele_if_new * p_new_infection
-    p_allele_old <- p_allele_if_old * p_old_infection
-    probabilities_reduced <-
-        colMeans(p_allele_new / (1 - (1 - p_allele_new) * (1 - p_allele_old)))
-
-    dataset_reduced$probability_new <- probabilities_reduced
-    probabilities_new <- dataset[columns_for_reducing] %>%
-        dplyr::left_join(dataset_reduced, by = columns_for_reducing) %>%
-        dplyr::pull(.data$probability_new)
-    ifelse(dataset$present == 1, probabilities_new, NA)
-}
-
-#' determine_probabilities_clustering
-#'
-#' Determine whether an allele is new or persistent using a clustering model.
-#' Alleles are clustered according to co-occurrence, and the probability of
-#' each allele occurring in each cluster and each cluster occurring at each time
-#' is found through a likelihood maximization procedure. These probabilities
-#' are used to estimate the probability an infection is new.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present.`
-#' @param refresh Stan updates will be printed every `refresh` steps
-#' @param seed Random seed for Stan
-#' @return A named list with (1) `probability_new` as a vector of the
-#' probabilities the corresponding alleles in the dataset were from new
-#' infections and (2) `fit` as `NULL` (for consistency with the other models).
-#' @import dplyr
-#' @importFrom utils combn
-#'
-determine_probabilities_clustering <- function(dataset,
-                                               refresh = 100,
-                                               seed = 1) {
-    if (any(!c("allele", "subject", "time", "present") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present")
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    if (any(!dataset$present %in% c(0,1))) {
-        stop("present column must be 0/1")
-    }
-
-    dataset <- dataset %>%
-        dplyr::mutate(original_row_ordering = seq(nrow(dataset))) %>%
-        dplyr::arrange(.data$time, .data$subject, .data$allele)
-
-    if (nrow(dataset) == 0) {
-        return(list(probability_new = numeric(0), fit = NULL))
-    }
-
-    dataset$allele <- factor(dataset$allele)
+    model_data <- likelihood_stan_data(dataset, general_covariates,
+                                       persistence_covariates)
+    stan_data <- model_data$stan
 
     mod <- instantiate::stan_package_model(
-        name = "model_infection_probabilities_clusters",
+        name = "model_infection_probabilities_likelihood",
         package = "dinemites")
 
-    dataset$probabilities <- 0
-    for (subject_name in unique(dataset$subject)) {
-        present_df <- dataset[dataset$present == 1 &
-                                  dataset$subject == subject_name,]
-        if (nrow(present_df) == 0) {
-            next
-        }
+    # Start with frequent samples that detect nothing and detected carriage
+    # that survives, which avoids an optimum in which every sample detects
+    # everything
+    init <- list(list(
+        alpha_a = as.array(rep(-4, stan_data$J)),
+        alpha_0 = -2.5,
+        beta_g = as.array(rep(0, stan_data$K_g)),
+        beta_0 = -1,
+        beta_w = -1,
+        beta_c = as.array(rep(0, stan_data$K_psi - 2)),
+        gamma_U = -2,
+        beta_age = 1,
+        beta_keep = 5,
+        sigma = 0.8,
+        delta = 0.8,
+        omega = c(0.5, 0.45, 0.05)))
 
-        allele_counts <-
-            table(interaction(present_df$subject, present_df$time),
-                  present_df$allele)
-        sample_allele_counts <- rowSums(allele_counts > 0)
+    # A model loaded from its compiled executable reports its threading option
+    # under a name cmdstanr does not recognize, so cmdstanr would drop
+    # `threads`; CmdStan then reads STAN_NUM_THREADS instead
+    old_threads <- Sys.getenv("STAN_NUM_THREADS", unset = NA)
+    Sys.setenv(STAN_NUM_THREADS = threads)
+    on.exit(if (is.na(old_threads)) {
+        Sys.unsetenv("STAN_NUM_THREADS")
+    } else {
+        Sys.setenv(STAN_NUM_THREADS = old_threads)
+    }, add = TRUE)
 
-        samples_with_2plus_alleles <-
-            names(sample_allele_counts[sample_allele_counts >= 2])
-        filtered_df <- present_df[
-            interaction(present_df$subject, present_df$time) %in%
-                samples_with_2plus_alleles, ]
-
-        allele_pairs <- list()
-        for (sample in unique(interaction(filtered_df$subject,
-                                          filtered_df$time))) {
-            alleles_in_sample <- filtered_df$allele[interaction(
-                filtered_df$subject, filtered_df$time) == sample]
-            if (length(alleles_in_sample) >= 2) {
-                pairs <- combn(alleles_in_sample, 2, simplify = FALSE)
-                allele_pairs <- c(allele_pairs, pairs)
+    fit <- mod$optimize(
+        data = stan_data,
+        init = init,
+        seed = seed,
+        algorithm = "lbfgs",
+        jacobian = FALSE,
+        iter = iter,
+        tol_rel_obj = tol_rel_obj,
+        threads = if (isTRUE(mod$cpp_options()[["stan_threads"]])) threads,
+        refresh = refresh,
+        show_messages = refresh > 0
+    )
+    # L-BFGS reports a failed line search when estimates run toward the edge of
+    # the parameter space (e.g., an allele in every new infection), which is
+    # common in small datasets; CmdStan still writes the final estimates
+    if (fit$return_codes() == 0) {
+        estimates <- fit$mle()
+    } else {
+        output_file <- fit$output_files(include_failed = TRUE)
+        point <- NULL
+        if (length(output_file) == 1 && file.exists(output_file)) {
+            output_lines <- readLines(output_file)
+            output_lines <- output_lines[!startsWith(output_lines, "#")]
+            if (length(output_lines) == 2) {
+                point <- utils::read.csv(text = output_lines,
+                                         check.names = FALSE)
             }
         }
-
-        edges <- t(as.data.frame(allele_pairs))
-        if (nrow(edges) == 0) {
-            edges <- matrix(nrow = 0, ncol = 2)
+        if (is.null(point)) {
+            stop("Stan optimization failed; rerun with refresh > 0 to see ",
+                 "its messages")
         }
-        colnames(edges) <- c("allele1", "allele2")
-
-        counts <- as.data.frame(table(apply(edges, 1, paste, collapse = "_jOiNiNgStRiNg_")))
-        counts_split <- do.call(rbind, strsplit(as.character(counts$Var1), "_jOiNiNgStRiNg_"))
-        if (length(counts$Freq) > 0) {
-            edges_with_counts <- cbind(counts_split, Freq = counts$Freq)
-            colnames(edges_with_counts) <- c(colnames(edges), "Count")
-            edges_with_counts <- as.data.frame(edges_with_counts)
-            edges_with_counts$Count <-
-                as.numeric(as.character(edges_with_counts$Count))
-        } else {
-            edges_with_counts <- matrix(nrow = 0, ncol = 3)
-            colnames(edges_with_counts) <- c(colnames(edges), "Count")
-            edges_with_counts <- as.data.frame(edges_with_counts)
-            edges_with_counts$Count <-
-                as.numeric(as.character(edges_with_counts$Count))
-        }
-
-        edges <- edges_with_counts
-
-        if (nrow(edges) > 1) {
-            if (!requireNamespace("linkcomm", quietly = TRUE)) {
-                stop(paste0(
-                    "The 'linkcomm' package is required by ",
-                    "determine_probabilities_clustering() but is not installed. ",
-                    "Install it with: ",
-                    "install.packages('linkcomm', repos = 'https://cran.r-project.org')"))
-            }
-            lc <- tryCatch({
-                linkcomm::getLinkCommunities(edges, plot = F, verbose = F)
-            }, error = function(e) {
-                if (grepl('no clusters were found in this network',
-                          e$message)) {
-                    lc <- list()
-                    lc$nodeclusters <-
-                        data.frame(node = (unique(unlist(edges[,c(1,2)]))))
-                    lc$nodeclusters$cluster <- 1:nrow(lc$nodeclusters)
-                    return(lc)
-                }
-                stop(e)
-            })
-        } else if (nrow(edges) == 1) {
-            lc <- list()
-            lc$nodeclusters <- data.frame(node = unlist(edges[1,c(1,2)]),
-                                          cluster = 1)
-        } else {
-            lc <- list()
-            lc$nodeclusters <- data.frame(matrix(nrow = 0, ncol = 2))
-            colnames(lc$nodeclusters) <- c("node", "cluster")
-        }
-
-        lc$nodeclusters$cluster <- as.numeric(lc$nodeclusters$cluster)
-        if (any(!present_df$allele %in% lc$nodeclusters$node)) {
-            df_to_append <- data.frame(
-                node = unique(present_df$allele)[
-                    !unique(present_df$allele) %in% lc$nodeclusters$node])
-            df_to_append$cluster <- (max(lc$nodeclusters$cluster, 0) + 1):(
-                max(lc$nodeclusters$cluster, 0) + nrow(df_to_append))
-            lc$nodeclusters <- rbind(lc$nodeclusters, df_to_append)
-        }
-
-        df_for_fit <- dataset[dataset$allele %in% lc$nodeclusters$node &
-                                  dataset$subject == subject_name,]
-
-        N = nrow(df_for_fit)
-        J = length(unique(df_for_fit$allele))
-        n_times = length(unique(df_for_fit$time))
-        C = length(unique(lc$nodeclusters$cluster))
-
-        df_for_fit$allele <- factor(as.character(df_for_fit$allele))
-        alleles = as.numeric(df_for_fit$allele)
-        y = df_for_fit$present
-        times = as.numeric(factor(df_for_fit$time))
-
-        a_levels <- unique(lc$nodeclusters[, 1])
-        b_levels <- unique(lc$nodeclusters[, 2])
-
-        alleles_in_clusters <- matrix(0, nrow = length(a_levels),
-                                      ncol = length(b_levels),
-                                      dimnames = list(a_levels, b_levels))
-
-        for (i in 1:nrow(lc$nodeclusters)) {
-            a <- lc$nodeclusters[i, 1]
-            b <- lc$nodeclusters[i, 2]
-            alleles_in_clusters[as.character(a), as.character(b)] <- 1
-        }
-
-        alleles_in_clusters <-
-            alleles_in_clusters[match(levels(df_for_fit$allele),
-                                      rownames(alleles_in_clusters)), , drop=F]
-
-        # Prepare data for Stan
-        stan_data <- list(
-            N = N,
-            J = J,
-            n_times = n_times,
-            C = C,
-            alleles = alleles,
-            y = y,
-            times = times,
-            alleles_in_clusters = alleles_in_clusters
-        )
-
-        # Fit the model
-        fit <- mod$optimize(
-            data = stan_data,
-            seed = seed,
-            refresh = refresh,
-            show_messages = F
-        )
-
-        output_draws <- data.frame(posterior::as_draws_df(fit$draws()),
-                                   check.names = F)
-
-        prob_cluster_in_time =
-            matrix(unlist(output_draws[grepl("prob_cluster_in_time",
-                                             colnames(output_draws))]),
-                                      nrow = n_times, ncol = C)
-        prob_allele_in_cluster =
-            matrix(unlist(output_draws[grepl("prob_allele_in_cluster",
-                                             colnames(output_draws))]),
-                                        nrow = J, ncol = C)
-
-        prob_allele_in_cluster = prob_allele_in_cluster * alleles_in_clusters
-
-        dataset$probabilities[dataset$allele %in% lc$nodeclusters$node &
-                                  dataset$subject == subject_name] <-
-            cluster_probabilities_new(prob_allele_in_cluster,
-                                      prob_cluster_in_time, alleles, times, y)
+        estimates <- stats::setNames(
+            as.numeric(point[1, ]),
+            sub("\\.([0-9]+)$", "[\\1]", colnames(point)))
+        warning("the optimizer stopped before meeting its convergence ",
+                "tolerance, likely because some estimates are at the edge of ",
+                "the parameter space; using its final estimates")
     }
+    detected <- model_data$detected
+    detected$probability_new <-
+        unname(estimates[grepl("^p_new\\[", names(estimates))])
+    visits <- model_data$visits
+    visits$probability_new_infection <-
+        unname(estimates[grepl("^p_event\\[", names(estimates))])
 
-    dataset$probabilities <-
-        ifelse(dataset$present == 1, dataset$probabilities, NA)
+    rows <- dataset %>%
+        dplyr::mutate(allele = as.character(.data$allele)) %>%
+        dplyr::select("subject", "time", "allele")
+    probabilities_new <- rows %>%
+        dplyr::left_join(detected %>%
+                             dplyr::mutate(allele = as.character(.data$allele)) %>%
+                             dplyr::select("subject", "time", "allele",
+                                           "probability_new"),
+                         by = c("subject", "time", "allele")) %>%
+        dplyr::pull("probability_new")
+    probabilities_new_infection <- rows %>%
+        dplyr::left_join(visits %>%
+                             dplyr::select("subject", "time",
+                                           "probability_new_infection"),
+                         by = c("subject", "time")) %>%
+        dplyr::pull("probability_new_infection")
 
-    dataset <- dataset %>%
-        dplyr::arrange(.data$original_row_ordering) %>%
-        dplyr::select(-.data$original_row_ordering)
-
-    return(list(probability_new = dataset$probabilities, fit = NULL))
+    return(list(probability_new = probabilities_new,
+                probability_new_infection = probabilities_new_infection,
+                fit = fit))
 }
 
-# Probability each subject-time-allele is new given the probabilities each
-# allele is observed through each cluster (alleles x clusters) and each cluster
-# is present at each time (times x clusters)
-cluster_probabilities_new <- function(prob_allele_in_cluster,
-                                      prob_cluster_in_time,
-                                      alleles, times, y) {
-    J <- nrow(prob_allele_in_cluster)
-    C <- ncol(prob_allele_in_cluster)
-    n_times <- nrow(prob_cluster_in_time)
+# Stan data for the likelihood-based model. Visits are ordered by subject and
+# time, and detected alleles by visit and allele. Each subject's filter runs on
+# the alleles it ever has detected, and only alleles detected in some subject
+# are modeled.
+likelihood_stan_data <- function(dataset,
+                                 general_covariates,
+                                 persistence_covariates) {
+    visits <- dataset %>%
+        dplyr::group_by(.data$subject, .data$time) %>%
+        dplyr::summarise(
+            present_infection = dplyr::first(.data$present_infection),
+            n_present = sum(.data$present == 1),
+            dplyr::across(dplyr::all_of(c(general_covariates,
+                                          persistence_covariates)),
+                          dplyr::first),
+            .groups = "drop") %>%
+        dplyr::arrange(.data$subject, .data$time) %>%
+        dplyr::group_by(.data$subject) %>%
+        dplyr::mutate(log_gap = ifelse(dplyr::row_number() == 1, 0,
+                                       log(.data$time -
+                                               dplyr::lag(.data$time)))) %>%
+        dplyr::ungroup() %>%
+        dplyr::mutate(v = dplyr::row_number())
 
-    # alleles x times x clusters
-    p_a_through_c_at_t <- array(NA, dim = c(J, n_times, C))
-    for (cluster in seq_len(C)) {
-        p_a_through_c_at_t[, , cluster] <- outer(
-            prob_allele_in_cluster[, cluster], prob_cluster_in_time[, cluster])
+    if (any((visits$n_present > 0) != (visits$present_infection == 1))) {
+        stop("present_infection must be 1 exactly at the subject-times with an
+             allele present")
     }
 
-    # alleles x times
-    p_a_present_at_t <- 1 - apply(1 - p_a_through_c_at_t, c(1, 2), prod)
-    p_a_in_c_at_t_given_a_present <-
-        pmin(p_a_through_c_at_t / as.vector(p_a_present_at_t), 1)
+    subject_index <- match(visits$subject, unique(visits$subject))
+    n_subjects <- max(subject_index)
+    visit_start <- match(seq_len(n_subjects), subject_index)
+    visit_end <- length(subject_index) + 1L -
+        match(seq_len(n_subjects), rev(subject_index))
 
-    a_present_at_t <- matrix(FALSE, nrow = J, ncol = n_times)
-    a_present_at_t[cbind(alleles[y == 1], times[y == 1])] <- TRUE
+    detected <- dataset %>%
+        dplyr::filter(.data$present == 1) %>%
+        dplyr::mutate(allele = as.character(.data$allele)) %>%
+        dplyr::select("subject", "time", "allele") %>%
+        dplyr::inner_join(visits %>% dplyr::select("subject", "time", "v"),
+                          by = c("subject", "time"))
+    alleles <- sort(unique(detected$allele))
+    detected <- detected %>%
+        dplyr::mutate(a = match(.data$allele, alleles)) %>%
+        dplyr::arrange(.data$v, .data$a)
+    J <- length(alleles)
+    counts <- tabulate(detected$v, nbins = nrow(visits))
+    p_end <- cumsum(counts)
+    detected_subject <- subject_index[detected$v]
 
-    # Probability allele a was not observed through cluster c before time t
-    p_a_not_in_c_before_t <- array(1, dim = c(J, n_times, C))
-    for (time_point in seq_len(n_times - 1)) {
-        p_a_not_in_c_before_t[, time_point + 1, ] <-
-            matrix(p_a_not_in_c_before_t[, time_point, ], nrow = J, ncol = C) *
-            ifelse(matrix(a_present_at_t[, time_point], nrow = J, ncol = C),
-                   matrix(1 - p_a_in_c_at_t_given_a_present[, time_point, ],
-                          nrow = J, ncol = C), 1)
-    }
+    # Time each allele was first detected in each subject
+    first_time <- matrix(Inf, n_subjects, J)
+    first_rows <- !duplicated(cbind(detected_subject, detected$a))
+    first_time[cbind(detected_subject, detected$a)[first_rows, , drop = FALSE]] <-
+        detected$time[first_rows]
 
-    p_a_present_and_new_at_t <- 1 - apply(
-        1 - p_a_not_in_c_before_t * p_a_through_c_at_t, c(1, 2), prod)
+    # Each subject's alleles and each detection's position among them
+    own <- lapply(split(detected$a, factor(detected_subject,
+                                           levels = seq_len(n_subjects))),
+                  function(a) sort(unique(a)))
+    n_own <- lengths(own)
+    p_loc <- mapply(function(a, s) match(a, own[[s]]), detected$a,
+                    detected_subject)
 
-    (p_a_present_and_new_at_t / p_a_present_at_t)[cbind(alleles, times)]
+    # log(days since first detection / 30) of the subject's alleles at each
+    # visit, 0 for alleles not detected before the visit
+    log_d <- lapply(seq_len(nrow(visits)), function(v) {
+        s <- subject_index[v]
+        age <- visits$time[v] - first_time[s, own[[s]]]
+        ifelse(age > 0, log(pmax(age, 0) / 30), 0)
+    })
+    n_age <- lengths(log_d)
+
+    gh <- gauss_hermite(3)
+    list(visits = visits,
+         detected = detected,
+         stan = list(
+             N_subjects = n_subjects,
+             V = nrow(visits),
+             J = J,
+             K_g = length(general_covariates),
+             K_psi = 2 + length(persistence_covariates),
+             visit_start = as.array(visit_start),
+             visit_end = as.array(visit_end),
+             type = as.array(as.integer(visits$present_infection == 1)),
+             G = as.matrix(visits[general_covariates]),
+             X_psi = cbind(1, visits$log_gap,
+                           as.matrix(visits[persistence_covariates])),
+             P = nrow(detected),
+             p_start = as.array(p_end - counts + 1L),
+             p_end = as.array(p_end),
+             NL = sum(n_own),
+             L_start = as.array(unname(cumsum(n_own) - n_own + 1L)),
+             L_end = as.array(unname(cumsum(n_own))),
+             L_idx = as.array(as.integer(unlist(own))),
+             p_loc = as.array(as.integer(p_loc)),
+             N_age = sum(n_age),
+             a_start = as.array(cumsum(n_age) - n_age + 1L),
+             log_d = as.array(as.numeric(unlist(log_d))),
+             Q = 3L,
+             gh_nodes = gh$nodes,
+             gh_log_weights = gh$log_weights))
+}
+
+# Probabilists' Gauss-Hermite nodes and log weights for a standard normal
+gauss_hermite <- function(Q) {
+    jacobi <- matrix(0, Q, Q)
+    off_diagonal <- sqrt(seq_len(Q - 1))
+    jacobi[cbind(seq_len(Q - 1), 2:Q)] <- off_diagonal
+    jacobi[cbind(2:Q, seq_len(Q - 1))] <- off_diagonal
+    decomposition <- eigen(jacobi, symmetric = TRUE)
+    list(nodes = decomposition$values,
+         log_weights = log(decomposition$vectors[1, ]^2))
 }
 
 #' add_probability_new

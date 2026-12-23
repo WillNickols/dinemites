@@ -28,67 +28,43 @@ expect_that(rowMeans(imputed_datasets), equals(dataset$probability_present))
 
 plot_dataset(dataset, treatments)
 
-probabilities_simple_mat <-
-    matrix(ncol = n_imputations, nrow = nrow(dataset))
-probabilities_bayesian_mat <-
-    matrix(ncol = n_imputations, nrow = nrow(dataset))
-probabilities_clustering_mat <-
-    matrix(ncol = n_imputations, nrow = nrow(dataset))
-
 n_cores <- ifelse(detectCores() > 1, 2, 1)
 cl <- makeCluster(n_cores)
 registerDoParallel(cl)
 
-probabilities_simple_mat <-
-    foreach(i = 1:n_imputations, .combine = cbind, .packages = c('dinemites', 'dplyr')) %dorng% {
+probabilities_simple <-
+    foreach(i = 1:n_imputations, .packages = c('dinemites', 'dplyr')) %dorng% {
     dataset_tmp <- dataset
     dataset_tmp$present <- imputed_datasets[,i]
 
-    probabilities_simple <- determine_probabilities_simple(dataset_tmp)
-    probabilities_simple$probability_new
+    determine_probabilities_simple(dataset_tmp)
 }
+probabilities_simple_mat <-
+    sapply(probabilities_simple, `[[`, "probability_new")
+new_infection_simple_mat <-
+    sapply(probabilities_simple, `[[`, "probability_new_infection")
 
 if (instantiate::stan_cmdstan_exists()) {
-    probabilities_bayesian_mat <-
-        foreach(i = 1:n_imputations, .combine = cbind, .packages = c('dinemites', 'dplyr')) %dorng% {
+    probabilities_likelihood <-
+        foreach(i = 1:n_imputations, .packages = c('dinemites', 'dplyr')) %dorng% {
         dataset_tmp <- dataset
         dataset_tmp$present <- imputed_datasets[,i]
 
         dataset_tmp <- dataset_tmp %>%
             add_present_infection() %>%
-            add_persistent_column() %>%
-            add_persistent_infection() %>%
-            add_lag_column() %>%
-            add_lag_infection() %>%
-            add_treatment_column(treatments = treatments) %>%
             add_treatment_infection(treatments = treatments)
 
-        probabilities_bayesian <- determine_probabilities_bayesian(
+        determine_probabilities_likelihood(
             dataset = dataset_tmp,
-            infection_persistence_covariates =
-                c("persistent_infection",
-                  "lag_infection_30",
-                  "treatment_acute_infection",
-                  "treatment_longitudinal_infection"),
-            infection_general_covariates =
-                c("season"),
-            alleles_persistence_covariates =
-                c("persistent",
-                  "lag_30",
-                  "treatment_acute",
-                  "treatment_longitudinal"))
-        probabilities_bayesian$probability_new
+            general_covariates = c("season"),
+            persistence_covariates = c("treatment"))
     }
-}
-
-if (instantiate::stan_cmdstan_exists() && requireNamespace("linkcomm", quietly = TRUE)) {
-    probabilities_clustering_mat <-
-        foreach(i = 1:n_imputations, .combine = cbind, .packages = c('dinemites', 'dplyr')) %dorng% {
-        dataset_tmp <- dataset
-        dataset_tmp$present <- imputed_datasets[,i]
-
-        probabilities_clustering <- determine_probabilities_clustering(dataset = dataset_tmp)
-    }
+    probabilities_likelihood_mat <-
+        sapply(probabilities_likelihood, `[[`, "probability_new")
+    new_infection_mat <-
+        sapply(probabilities_likelihood, `[[`, "probability_new_infection")
+    expect_true(all(!is.na(probabilities_likelihood_mat[imputed_datasets == 1])))
+    estimate_new_infections(dataset, new_infection_mat)
 }
 
 stopCluster(cl)
@@ -101,10 +77,9 @@ compute_molFOI(dataset, method = 'sum_then_max')
 compute_molFOI(dataset, method = 'max_then_sum')
 
 estimated_new_infections <-
-    estimate_new_infections(dataset,
-                            imputation_mat = imputed_datasets,
-                            probability_mat = probabilities_simple_mat)
+    estimate_new_infections(dataset, new_infection_simple_mat)
 
+dataset$probability_new_infection <- rowMeans(new_infection_simple_mat)
 plot_dataset(dataset, treatments, estimated_new_infections)
 
 

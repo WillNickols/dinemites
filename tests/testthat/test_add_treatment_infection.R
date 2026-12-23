@@ -8,11 +8,7 @@ treatments <- data.frame(subject = c('A'),
 
 dataset <- fill_in_dataset(dataset_in)
 dataset <- add_present_infection(dataset)
-dataset <- add_persistent_infection(dataset)
-dataset <- add_lag_infection(dataset)
 dataset <- add_treatment_infection(dataset, treatments)
 
-expect_that(dataset$treatment_acute_infection,
-            equals(c(0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0)))
-expect_that(dataset$treatment_longitudinal_infection,
-            equals(c(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0)))
+expect_that(dataset$treatment,
+            equals(c(0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0)))

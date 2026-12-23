@@ -52,13 +52,13 @@ any_flagged_in_window <- function(group, time, flag, window) {
         prior_flagged(group, time, flag, group, time - window)$count > 0
 }
 
-# Acute: present before and treated within
-# [treatment_acute_start, treatment_longitudinal_start) times ago.
-# Longitudinal: present before, treated at least treatment_longitudinal_start
-# times ago, and not present since the treatment + treatment_longitudinal_start.
-treatment_indicators <- function(group, subject, time, present_flag, treatments,
-                                 treatment_acute_start,
-                                 treatment_longitudinal_start) {
+# Present before and either treated within
+# [treatment_acute_start, treatment_longitudinal_start) times ago, or treated
+# at least treatment_longitudinal_start times ago and not present since the
+# treatment + treatment_longitudinal_start.
+treatment_indicator <- function(group, subject, time, present_flag, treatments,
+                                treatment_acute_start,
+                                treatment_longitudinal_start) {
     prior_present <- prior_flagged(group, time, present_flag, group, time)
 
     subject_ids <- unique(subject)
@@ -80,8 +80,7 @@ treatment_indicators <- function(group, subject, time, present_flag, treatments,
         prior_present$last_time <
             recent_treatment + treatment_longitudinal_start
 
-    list(acute = ifelse(acute, 1, 0),
-         longitudinal = ifelse(longitudinal, 1, 0))
+    ifelse(acute | longitudinal, 1, 0)
 }
 
 check_alleles_same_across_subject_times <- function(dataset) {
@@ -319,280 +318,11 @@ add_present_infection <- function(dataset) {
     return(dataset)
 }
 
-#' add_persistent_column
-#'
-#' Add a column with an indicator of whether an infection with the allele
-#' has occurred before.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present.`
-#' @return The dataset with a new column `persistent` (0/1) indicating whether
-#' the allele has been observed before.
-#' @examples
-#'
-#' dataset_in <- data.frame(allele = c('A', 'B', NA, NA, NA),
-#'     subject = rep('A', 5),
-#'     time = c(1, 1, 2, 3, 4))
-#'
-#' dataset <- fill_in_dataset(dataset_in)
-#' dataset <- add_present_infection(dataset)
-#' dataset <- add_persistent_column(dataset)
-#'
-#' @import dplyr
-add_persistent_column <- function(dataset) {
-    if (any(!c("allele", "subject", "time", "present") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present")
-    }
-
-    if ('persistent' %in% colnames(dataset)) {
-        stop("persistent should not be a column of the input dataset")
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
-    group <- subject_allele_group(dataset)
-    dataset$persistent <- ifelse(prior_flagged(
-        group, dataset$time, dataset$present == 1,
-        group, dataset$time)$count > 0, 1, 0)
-
-    return(dataset)
-}
-
-#' add_persistent_infection
-#'
-#' Add a column with an indicator of whether an infection has occurred before.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present_infection`
-#' @return The dataset with a new column `persistent_infection` (0/1)
-#' indicating whether any infection has been observed before.
-#' @examples
-#'
-#' dataset_in <- data.frame(allele = c('A', 'B', NA, NA, NA),
-#'     subject = rep('A', 5),
-#'     time = c(1, 1, 2, 3, 4))
-#'
-#' dataset <- fill_in_dataset(dataset_in)
-#' dataset <- add_present_infection(dataset)
-#' dataset <- add_persistent_infection(dataset)
-#'
-#' @import dplyr
-add_persistent_infection <- function(dataset) {
-    if (any(!c("allele", "subject", "time", "present_infection") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present_infection")
-    }
-
-    if ('persistent_infection' %in% colnames(dataset)) {
-        stop("persistent_infection should not be a column of the input dataset")
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
-    group <- subject_allele_group(dataset)
-    dataset$persistent_infection <- ifelse(prior_flagged(
-        group, dataset$time, dataset$present_infection == 1,
-        group, dataset$time)$count > 0, 1, 0)
-
-    return(dataset)
-}
-
-#' add_lag_column
-#'
-#' Add a column with an indicator of whether an infection with the allele
-#' has occurred in the last `lag_time` times.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present`
-#' @param lag_time The time within which previous infections count towards the
-#' indicator
-#' @return The dataset with a new column `lag_[lag_time]` (0/1)
-#' indicating whether the allele has been observed in the last `lag_time` times.
-#' @examples
-#'
-#' dataset_in <- data.frame(allele = c('A', 'B', NA, NA, NA),
-#'     subject = rep('A', 5),
-#'     time = c(1, 1, 14, 28, 42))
-#'
-#' dataset <- fill_in_dataset(dataset_in)
-#' dataset <- add_present_infection(dataset)
-#' dataset <- add_lag_column(dataset)
-#'
-#' @import dplyr
-add_lag_column <- function(dataset, lag_time = 30) {
-    if (any(!c("allele", "subject", "time", "present") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present")
-    }
-
-    if (any(c('lag', paste0('lag_', lag_time, collapse = '')) %in%
-            colnames(dataset))) {
-        stop(paste0("lag and ", paste0('lag_', lag_time, collapse = ''),
-            " should not be columns of the input dataset"))
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
-    group <- subject_allele_group(dataset)
-    dataset[[paste0('lag_', lag_time, collapse = '')]] <- ifelse(
-        any_flagged_in_window(group, dataset$time, dataset$present == 1,
-                              lag_time), 1, 0)
-
-    return(dataset)
-}
-
-#' add_lag_infection
-#'
-#' Add a column with an indicator of whether any infection
-#' has occurred in the last `lag_time` times.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present_infection`
-#' @param lag_time The time within which previous infections count towards the
-#' indicator
-#' @return The dataset with a new column `lag_infection_[lag_time]` (0/1)
-#' indicating whether any infection has been observed in the last `lag_time`
-#' times.
-#' @examples
-#'
-#' dataset_in <- data.frame(allele = c('A', 'B', NA, NA, NA),
-#'     subject = rep('A', 5),
-#'     time = c(1, 1, 14, 28, 42))
-#'
-#' dataset <- fill_in_dataset(dataset_in)
-#' dataset <- add_present_infection(dataset)
-#' dataset <- add_lag_infection(dataset)
-#'
-#' @import dplyr
-add_lag_infection <- function(dataset, lag_time = 30) {
-    if (any(!c("allele", "subject", "time", "present_infection") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present_infection")
-    }
-
-    if (any(c('lag_infection', paste0('lag_infection_',
-                                      lag_time, collapse = '')) %in%
-            colnames(dataset))) {
-        stop(paste0("lag_infection and ",
-                    paste0('lag_infection_', lag_time, collapse = ''),
-                    " should not be columns of the input dataset"))
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    dataset <- dplyr::as_tibble(dplyr::ungroup(dataset))
-    group <- subject_allele_group(dataset)
-    dataset[[paste0('lag_infection_', lag_time, collapse = '')]] <- ifelse(
-        any_flagged_in_window(group, dataset$time,
-                              dataset$present_infection == 1, lag_time), 1, 0)
-
-    return(dataset)
-}
-
-#' add_treatment_column
-#'
-#' Add columns with indicators of whether there is acute or longitudinal
-#' (any previous) treatment for the allele.
-#'
-#' @export
-#' @param dataset A complete longitudinal dataset with columns `allele`,
-#' `subject`, `time`, and `present`
-#' @param treatments A data.frame of treatments with columns `subject` and
-#' `time`
-#' @param treatment_acute_start Number of days after the treatment at which
-#' to mark the start of the acute treatment phase, corresponding to when
-#' variants are being cleared but might still be detected.
-#' @param treatment_longitudinal_start Number of days after the treatment
-#' at which to mark the start of the longitudinal treatment phase, corresponding
-#' to when cleared variants will no longer be detected.
-#' @return The dataset with new columns `treatment_acute` and
-#' `treatment_longitudinal` (both 0/1) indicating that the infection
-#' was treated between `treatment_acute_start` (inclusive) and
-#' `treatment_longitudinal_start` (exclusive) times ago (acute) or at least
-#' `treatment_longitudinal_start` times ago (longitudinal).
-#' Columns for `persistent` and `lag_[#]` will be set to 0 for the allele
-#' after treatment until the next infection.
-#' @examples
-#'
-#' dataset_in <- data.frame(allele = c('A', NA, NA, NA, 'B'),
-#'                          subject = rep('A', 5),
-#'                          time = c(1, 29, 30, 39, 50))
-#' treatments <- data.frame(subject = c('A'),
-#'                          time = c(29))
-#'
-#' dataset <- fill_in_dataset(dataset_in)
-#' dataset <- add_present_infection(dataset)
-#' dataset <- add_persistent_column(dataset)
-#' dataset <- add_lag_column(dataset)
-#' dataset <- add_treatment_column(dataset, treatments)
-#'
-#' @import dplyr
-add_treatment_column <- function(dataset,
-                                    treatments,
-                                    treatment_acute_start = 1,
-                                    treatment_longitudinal_start = 10) {
-    if (any(!c("allele", "subject", "time", "present") %in%
-            colnames(dataset))) {
-        stop("dataset must contain the columns:
-             allele, subject, time, present")
-    }
-
-    if (any(!c("subject", "time") %in%
-            colnames(treatments))) {
-        stop("treatments must contain the columns: subject, time")
-    }
-
-    if (!(any(grepl("^lag_", colnames(dataset)) |
-          "persistent" == colnames(dataset)))) {
-        warning('Columns for persistent and lag not found.
-                Columns for treatment should be added after persistent and lag')
-    }
-
-    if (any(c('treatment_acute', 'treatment_longitudinal') %in%
-            colnames(dataset))) {
-        stop("treatment_acute and treatment_longitudinal
-             should not be columns of the input dataset")
-    }
-
-    check_alleles_unique_across_loci(dataset)
-    check_alleles_same_across_subject_times(dataset)
-
-    group <- subject_allele_group(dataset)
-    treatment_status <- treatment_indicators(
-        group, dataset$subject, dataset$time, dataset$present == 1,
-        treatments, treatment_acute_start, treatment_longitudinal_start)
-    dataset$treatment_acute <- treatment_status$acute
-    dataset$treatment_longitudinal <- treatment_status$longitudinal
-
-    dataset[dataset$treatment_acute == 1 |
-                dataset$treatment_longitudinal == 1,
-            (grepl("^lag_", colnames(dataset)) &
-                 !grepl("infection", colnames(dataset))) |
-                "persistent" == colnames(dataset)] <- 0
-
-    return(dataset)
-}
-
 #' add_treatment_infection
 #'
-#' Add columns with indicators of whether there is acute or longitudinal
-#' (any previous) treatment for any allele.
+#' Add a column with an indicator of whether recent treatment may have cleared
+#' existing infections, for use as a persistence covariate of the
+#' likelihood-based model.
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
@@ -603,15 +333,13 @@ add_treatment_column <- function(dataset,
 #' to mark the start of the acute treatment phase, corresponding to when
 #' variants are being cleared but might still be detected.
 #' @param treatment_longitudinal_start Number of days after the treatment
-#' at which to mark the start of the longitudinal treatment phase, corresponding
+#' at which to mark the end of the acute treatment phase, corresponding
 #' to when cleared variants will no longer be detected.
-#' @return The dataset with new columns `treatment_acute_infection` and
-#' `treatment_longitudinal_infection` (both 0/1) indicating that the infection
-#' was treated between `treatment_acute_start` (inclusive) and
-#' `treatment_longitudinal_start` (exclusive) times ago (acute) or at least
-#' `treatment_longitudinal_start` times ago (longitudinal).
-#' Columns for `persistent_infection` and `lag_infection_[#]` will be set to 0
-#' after treatment until the next infection.
+#' @return The dataset with a new column `treatment` (0/1) indicating that the
+#' subject had an infection at an earlier time and its most recent treatment
+#' was either between `treatment_acute_start` (inclusive) and
+#' `treatment_longitudinal_start` (exclusive) times ago or earlier with no
+#' infection since the end of the acute phase.
 #' @examples
 #'
 #' dataset_in <- data.frame(allele = c('A', NA, NA, NA, 'B'),
@@ -622,8 +350,6 @@ add_treatment_column <- function(dataset,
 #'
 #' dataset <- fill_in_dataset(dataset_in)
 #' dataset <- add_present_infection(dataset)
-#' dataset <- add_persistent_column(dataset)
-#' dataset <- add_lag_column(dataset)
 #' dataset <- add_treatment_infection(dataset, treatments)
 #'
 #' @import dplyr
@@ -642,33 +368,17 @@ add_treatment_infection <- function(dataset,
         stop("treatments must contain the columns: subject, time")
     }
 
-    if (!any(grepl("^lag_infection_", colnames(dataset)) |
-          "persistent_infection" == colnames(dataset))) {
-        warning('Columns for persistent_infection and lag_infection not found.
-                Columns for treatment should be added after
-                persistent_infection and lag_infection')
-    }
-
-    if (any(c('treatment_acute_infection',
-              'treatment_longitudinal_infection') %in% colnames(dataset))) {
-        stop("treatment_acute_infection and treatment_longitudinal_infection
-             should not be columns of the input dataset")
+    if ('treatment' %in% colnames(dataset)) {
+        stop("treatment should not be a column of the input dataset")
     }
 
     check_alleles_unique_across_loci(dataset)
     check_alleles_same_across_subject_times(dataset)
 
     group <- match(dataset$subject, unique(dataset$subject))
-    treatment_status <- treatment_indicators(
+    dataset$treatment <- treatment_indicator(
         group, dataset$subject, dataset$time, dataset$present_infection == 1,
         treatments, treatment_acute_start, treatment_longitudinal_start)
-    dataset$treatment_acute_infection <- treatment_status$acute
-    dataset$treatment_longitudinal_infection <- treatment_status$longitudinal
-
-    dataset[dataset$treatment_acute_infection == 1 |
-                dataset$treatment_longitudinal_infection == 1,
-            grepl("^lag_infection_", colnames(dataset)) |
-                grepl("^persistent_infection", colnames(dataset))] <- 0
 
     return(dataset)
 }

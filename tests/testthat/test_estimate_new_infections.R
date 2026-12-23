@@ -10,8 +10,12 @@ dataset_in <- data.frame(
 
 dataset <- fill_in_dataset(dataset_in)
 
-dataset$probability_new <-
-    determine_probabilities_simple(dataset)$probability_new
+new_infection_vec <-
+    determine_probabilities_simple(dataset)$probability_new_infection
 
-expect_that(unname(unlist(estimate_new_infections(dataset)[,'new_infections'])),
-            equals(1))
+expect_that(unname(unlist(estimate_new_infections(dataset, new_infection_vec)[,'new_infections'])),
+            equals(2))
+
+new_infection_mat <- cbind(new_infection_vec, new_infection_vec / 2)
+expect_that(unname(unlist(estimate_new_infections(dataset, new_infection_mat)[1, ])),
+            equals(c(2, 1)))
