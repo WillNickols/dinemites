@@ -19,8 +19,6 @@ qPCR_only <- read.csv(system.file(package="dinemites","extdata","qPCR_only.tsv")
 dataset <- fill_in_dataset(dataset)
 dataset <- add_qpcr_times(dataset, qpcr_times = qPCR_only)
 
-estimate_drop_out(dataset)
-
 n_imputations <- 2
 imputed_datasets <- impute_dataset(dataset, n_imputations = n_imputations)
 dataset <- add_probability_present(dataset, imputed_datasets)

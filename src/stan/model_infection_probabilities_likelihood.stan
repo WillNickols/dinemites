@@ -437,7 +437,6 @@ model {
 }
 
 generated quantities {
-    real log_lik = 0;
     vector[V] p_event;
     vector[P] p_new;
     {
@@ -522,7 +521,6 @@ generated quantities {
                     m = st.4;
                 }
             }
-            log_lik += log_sum_exp(l_upto[nv]);
             for (i in 1:nv) {
                 int v = vs + i - 1;
                 p_event[v] = exp(log_sum_exp(l1[i]) - log_sum_exp(append_col(l0[i], l1[i])));

@@ -130,7 +130,7 @@ determine_probabilities_likelihood <- function(dataset,
                                                persistence_covariates = NULL,
                                                threads = 1,
                                                iter = 10000,
-                                               tol_rel_obj = 1e6,
+                                               tol_rel_obj = 1e8,
                                                refresh = 0,
                                                seed = 1) {
     if (any(!c("allele", "subject", "time", "present", "present_infection") %in%
