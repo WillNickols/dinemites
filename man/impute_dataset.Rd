@@ -34,19 +34,18 @@ has \code{n_min} matches, the window with the most matches is used.
 
 Windows match only if they also agree on whether the allele is sequenced
 for the subject outside the window and, if so, whether it is present at the
-nearest sequenced positive time point beyond the window. Alleles sequenced
-for the subject are imputed from their window probabilities jointly with
-one further option:
-that the time point contains alleles never sequenced for the subject. That
-option's probability is the proportion of sequenced time points with alleles
-sequenced nowhere else for the subject among those whose two neighboring
-time points have the same status (sequenced positive, negative, qPCR-only,
-or none) as the time point being imputed, or among all sequenced time points
-if fewer than \code{n_min} share that status. The number of such alleles is drawn
-from the complete data counts, and the alleles from the subject's
-never-sequenced alleles in proportion to their population frequency. At
-least one allele is imputed at each qPCR-only time point, with every option
-keeping its probability.}
+nearest sequenced positive time point beyond the window. qPCR-only time
+points are imputed in time order, and each imputed time point is treated as
+observed when imputing the later ones. Alleles present for the subject so
+far, sequenced or imputed, use their window probabilities. Alleles not yet
+present enter together as one option, with the probability that a
+sequenced time point with the same neighbor statuses has alleles sequenced
+nowhere else for its subject. When that option is drawn, the number of new
+alleles at each locus comes from one such sequenced time point, and they
+are drawn from that locus in proportion to their population frequency. At
+a locus that already has kept alleles, new alleles are only added up to
+the number of alleles at that locus of a randomly chosen sequenced time
+point with at least as many alleles there as are kept.}
 
 \item{verbose}{Whether to print updates during imputation}
 }

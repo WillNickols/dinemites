@@ -20,19 +20,18 @@
 #'
 #' Windows match only if they also agree on whether the allele is sequenced
 #' for the subject outside the window and, if so, whether it is present at the
-#' nearest sequenced positive time point beyond the window. Alleles sequenced
-#' for the subject are imputed from their window probabilities jointly with
-#' one further option:
-#' that the time point contains alleles never sequenced for the subject. That
-#' option's probability is the proportion of sequenced time points with alleles
-#' sequenced nowhere else for the subject among those whose two neighboring
-#' time points have the same status (sequenced positive, negative, qPCR-only,
-#' or none) as the time point being imputed, or among all sequenced time points
-#' if fewer than `n_min` share that status. The number of such alleles is drawn
-#' from the complete data counts, and the alleles from the subject's
-#' never-sequenced alleles in proportion to their population frequency. At
-#' least one allele is imputed at each qPCR-only time point, with every option
-#' keeping its probability.
+#' nearest sequenced positive time point beyond the window. qPCR-only time
+#' points are imputed in time order, and each imputed time point is treated as
+#' observed when imputing the later ones. Alleles present for the subject so
+#' far, sequenced or imputed, use their window probabilities. Alleles not yet
+#' present enter together as one option, with the probability that a
+#' sequenced time point with the same neighbor statuses has alleles sequenced
+#' nowhere else for its subject. When that option is drawn, the number of new
+#' alleles at each locus comes from one such sequenced time point, and they
+#' are drawn from that locus in proportion to their population frequency. At
+#' a locus that already has kept alleles, new alleles are only added up to
+#' the number of alleles at that locus of a randomly chosen sequenced time
+#' point with at least as many alleles there as are kept.
 #' @param verbose Whether to print updates during imputation
 #' @return An `nrow(dataset)` by `n_imputations` matrix of 0s and 1s
 #' corresponding to the imputed values, one column per imputed dataset
@@ -108,8 +107,15 @@ impute_dataset <- function(dataset,
         message("Generating matches")
     }
     lookup <- imputation_lookup(imputation_tables(subject_mats, k))
-    singletons <- imputation_singletons(subject_mats)
     alleles <- sort(unique(as.character(dataset$allele)))
+    allele_locus <- if ("locus" %in% colnames(dataset)) {
+        match(as.character(dataset$locus[match(alleles, as.character(dataset$allele))]),
+              unique(as.character(dataset$locus)))
+    } else {
+        rep(1L, length(alleles))
+    }
+    singletons <- imputation_singletons(subject_mats, allele_locus)
+    visit_sizes <- imputation_visit_sizes(subject_mats, allele_locus)
     allele_frequency <- tabulate(
         match(as.character(dataset$allele[dataset$present == 1]), alleles),
         length(alleles))
@@ -125,8 +131,9 @@ impute_dataset <- function(dataset,
         imputed_vals <- integer(nrow(dataset))
         for (subject_mat in subject_mats) {
             imputed_mat <- impute_subject(
-                subject_mat$X, lookup, k, n_min, singletons,
-                allele_frequency[subject_mat$alleles] + 1)
+                subject_mat$X, lookup, k, n_min, singletons, visit_sizes,
+                allele_frequency[subject_mat$alleles] + 1,
+                allele_locus[subject_mat$alleles])
             imputed_vals[subject_mat$rows] <-
                 imputed_mat[cbind(subject_mat$allele_index,
                                   subject_mat$time_index)]
@@ -167,19 +174,69 @@ imputation_neighbor_keys <- function(X) {
 
 # Probability that a sequenced time point has alleles sequenced nowhere else
 # for the subject, by the status of its two neighbors and overall, and the
-# numbers of such alleles when it does
-imputation_singletons <- function(subject_mats) {
-    complete <- do.call(rbind, lapply(subject_mats, function(subject_mat) {
+# numbers of such alleles at each locus (one row per time point) when it does
+imputation_singletons <- function(subject_mats, allele_locus) {
+    n_loci <- max(allele_locus)
+    complete <- lapply(subject_mats, function(subject_mat) {
         X <- subject_mat$X
         sequenced <- which(colSums(X == 1) > 0)
-        only_here <- colSums((X == 1) & (rowSums(X == 1) == 1))
-        data.frame(key = imputation_neighbor_keys(X)[sequenced],
-                   count = only_here[sequenced])
+        only_here <- (X == 1) & (rowSums(X == 1) == 1)
+        locus <- allele_locus[subject_mat$alleles]
+        list(key = imputation_neighbor_keys(X)[sequenced],
+             counts = t(vapply(sequenced, function(t) {
+                 tabulate(locus[only_here[, t]], n_loci)
+             }, numeric(n_loci))))
+    })
+    key <- unlist(lapply(complete, `[[`, "key"))
+    counts <- do.call(rbind, lapply(complete, function(x) {
+        matrix(x$counts, ncol = n_loci)
     }))
-    list(probability = tapply(complete$count > 0, complete$key, mean),
-         n = table(complete$key),
-         overall = mean(complete$count > 0),
-         counts = complete$count[complete$count > 0])
+    has_single <- rowSums(counts) > 0
+    list(probability = tapply(has_single, key, mean),
+         n = table(key),
+         overall = mean(has_single),
+         counts = counts[has_single, , drop = FALSE])
+}
+
+# Sample presences with marginal probabilities p conditional on at least one
+# being present. The probabilities are already conditional on the time point
+# being positive, so they are shrunk by the factor c solving
+# c = 1 - prod(1 - c * p) to keep the marginals at p after conditioning. When
+# sum(p) <= 1, c goes to 0 and exactly one option is chosen proportional to p.
+sample_at_least_one <- function(p) {
+    if (sum(p) <= 0) {
+        stop("No allele can be imputed at a positive time point")
+    }
+    if (sum(p) <= 1 + 1e-6) {
+        x <- integer(length(p))
+        x[sample.int(length(p), 1, prob = p)] <- 1L
+        return(x)
+    }
+    shrink <- stats::uniroot(function(c) 1 - prod(1 - c * p) - c,
+                             c(1e-8, 1), tol = 1e-10)$root
+    p <- shrink * p
+    first_probability <- cumprod(c(1, 1 - p))[seq_along(p)] * p
+    first <- sample.int(length(p), 1, prob = first_probability)
+    x <- integer(length(p))
+    x[first] <- 1L
+    if (first < length(p)) {
+        after <- (first + 1):length(p)
+        x[after] <- as.integer(stats::runif(length(after)) < p[after])
+    }
+    x
+}
+
+# Number of alleles present at each locus (columns) at every sequenced time
+# point (rows)
+imputation_visit_sizes <- function(subject_mats, allele_locus) {
+    n_loci <- max(allele_locus)
+    do.call(rbind, lapply(subject_mats, function(subject_mat) {
+        X <- subject_mat$X
+        locus <- allele_locus[subject_mat$alleles]
+        sequenced <- which(colSums(X == 1) > 0)
+        matrix(vapply(sequenced, function(t) tabulate(locus[X[, t] == 1], n_loci),
+                      numeric(n_loci)), ncol = n_loci, byrow = TRUE)
+    }))
 }
 
 # Per allele: 0 if not sequenced for the subject outside the window, 2 if
@@ -281,45 +338,24 @@ imputation_lookup <- function(tables) {
     }
 }
 
-# Sample presences with marginal probabilities p conditional on at least one
-# being present. The probabilities are already conditional on the time point
-# being positive, so they are shrunk by the factor c solving
-# c = 1 - prod(1 - c * p) to keep the marginals at p after conditioning. When
-# sum(p) <= 1, c goes to 0 and exactly one option is chosen proportional to p.
-sample_at_least_one <- function(p) {
-    if (sum(p) <= 0) {
-        stop("No allele can be imputed at a positive time point")
-    }
-    if (sum(p) <= 1 + 1e-6) {
-        x <- integer(length(p))
-        x[sample.int(length(p), 1, prob = p)] <- 1L
-        return(x)
-    }
-    shrink <- stats::uniroot(function(c) 1 - prod(1 - c * p) - c,
-                             c(1e-8, 1), tol = 1e-10)$root
-    p <- shrink * p
-    first_probability <- cumprod(c(1, 1 - p))[seq_along(p)] * p
-    first <- sample.int(length(p), 1, prob = first_probability)
-    x <- integer(length(p))
-    x[first] <- 1L
-    if (first < length(p)) {
-        after <- (first + 1):length(p)
-        x[after] <- as.integer(stats::runif(length(after)) < p[after])
-    }
-    x
-}
-
-# Impute each qPCR-only time point of one subject in time order. Sequenced
-# alleles use their window probabilities; never-sequenced alleles (every allele
-# for a subject never sequenced) enter together as one option with the
-# complete data singleton probability for time points with the same neighbor
-# statuses.
-impute_subject <- function(X, lookup, k, n_min, singletons, allele_weight) {
+# Impute each qPCR-only time point of one subject in time order, treating every
+# earlier time point, imputed or sequenced, as observed. Alleles present at
+# any time point so far use their window probabilities; the remaining alleles
+# enter together as one option with the complete data singleton probability
+# for time points with the same neighbor statuses. When that option is drawn,
+# the number of such alleles at each locus comes from one complete data time
+# point with alleles sequenced nowhere else, and each locus's alleles are drawn
+# from that locus in proportion to their population frequency. At a locus that
+# already has kept alleles, new alleles are added only up to that locus's
+# number of alleles at a randomly chosen sequenced time point with at least as
+# many alleles there as are kept.
+impute_subject <- function(X, lookup, k, n_min, singletons, visit_sizes,
+                           allele_weight, allele_locus) {
     n_times <- ncol(X)
     positive <- colSums(X == 1) > 0 | X[1, ] == 2
-    keys <- imputation_neighbor_keys(X)
-    candidates <- which(rowSums(X == 1) > 0)
     for (t in which(X[1, ] == 2)) {
+        keys <- imputation_neighbor_keys(X)
+        candidates <- which(rowSums(X == 1) > 0)
         windows <- lapply(k:1, function(current_k) {
             max(1, t - floor(current_k / 2)):
                 min(n_times, t + floor(current_k / 2))
@@ -327,15 +363,6 @@ impute_subject <- function(X, lookup, k, n_min, singletons, allele_weight) {
         outsides <- lapply(windows, function(window) {
             imputation_outside(X, window)
         })
-        p_single <- 0
-        if (length(candidates) < nrow(X)) {
-            p_single <- if (keys[t] %in% names(singletons$n) &&
-                            singletons$n[[keys[t]]] >= n_min) {
-                singletons$probability[[keys[t]]]
-            } else {
-                singletons$overall
-            }
-        }
         p_seen <- vapply(candidates, function(r) {
             best <- c(NA_real_, 0)
             for (i in seq_along(windows)) {
@@ -358,16 +385,43 @@ impute_subject <- function(X, lookup, k, n_min, singletons, allele_weight) {
             }
             best[1]
         }, numeric(1))
+        # Complete data time points that add an allele at a locus with alleles
+        # not yet present for the subject
+        pool <- setdiff(seq_len(nrow(X)), candidates)
+        donors <- which(rowSums(singletons$counts[
+            , unique(allele_locus[pool]), drop = FALSE]) > 0)
+        p_single <- 0
+        if (length(donors) > 0) {
+            p_single <- if (keys[t] %in% names(singletons$n) &&
+                            singletons$n[[keys[t]]] >= n_min) {
+                singletons$probability[[keys[t]]]
+            } else {
+                singletons$overall
+            }
+        }
         draw <- sample_at_least_one(c(p_seen, p_single))
 
         x <- integer(nrow(X))
         x[candidates] <- draw[seq_along(p_seen)]
         if (draw[length(draw)] == 1) {
-            pool <- setdiff(seq_len(nrow(X)), candidates)
-            n_new <- min(length(pool), singletons$counts[
-                sample.int(length(singletons$counts), 1)])
-            x[pool[sample.int(length(pool), n_new,
-                              prob = allele_weight[pool])]] <- 1L
+            n_new <- singletons$counts[donors[sample.int(length(donors), 1)], ]
+            kept <- tabulate(allele_locus[x == 1], length(n_new))
+            for (l in which(kept > 0 & n_new > 0)) {
+                sizes <- visit_sizes[visit_sizes[, l] >= kept[l], l]
+                n_new[l] <- if (length(sizes) == 0) 0 else
+                    min(n_new[l], sizes[sample.int(length(sizes), 1)] - kept[l])
+            }
+            for (l in which(n_new > 0)) {
+                locus_pool <- pool[allele_locus[pool] == l]
+                if (length(locus_pool) == 0) next
+                chosen <- locus_pool[sample.int(
+                    length(locus_pool), min(length(locus_pool), n_new[l]),
+                    prob = allele_weight[locus_pool])]
+                x[chosen] <- 1L
+            }
+        }
+        if (sum(x) == 0) {
+            stop("No allele can be imputed at a positive time point")
         }
         X[, t] <- x
     }
