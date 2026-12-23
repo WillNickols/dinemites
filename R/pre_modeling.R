@@ -1,14 +1,40 @@
-check_alleles_unique_across_loci <- function(dataset) {
-    if ('locus' %in% colnames(dataset)) {
-        if (any((dataset %>%
-                 dplyr::filter(!is.na(.data$allele)) %>%
-                 dplyr::group_by(.data$allele) %>%
-                 dplyr::summarize(n_loci = length(unique(.data$locus)),
-                                  .groups = "drop"))$n_loci
-                > 1)) {
-            stop(paste0("alleles at different loci must not share names,",
-                        " consider appending the locus name to the allele"))
+#' @useDynLib dinemites, .registration = TRUE
+#' @importFrom Rcpp sourceCpp
+NULL
+
+# Id (1, 2, ... in order of first appearance) of each row's combination of the
+# columns `by`
+group_id <- function(data, by) {
+    group_ids(lapply(by, function(column) data[[column]]))
+}
+
+# Row of `table` matching each row of `x` on the columns `by` (NA if none).
+# Columns of different types are compared as numbers when both are numeric
+# and as strings otherwise.
+match_rows <- function(x, table, by) {
+    x_columns <- lapply(by, function(column) x[[column]])
+    table_columns <- lapply(by, function(column) table[[column]])
+    for (i in seq_along(by)) {
+        a <- x_columns[[i]]
+        b <- table_columns[[i]]
+        if (is.factor(a) || is.factor(b) || typeof(a) != typeof(b)) {
+            convert <- if (is.numeric(a) && is.numeric(b)) {
+                as.double
+            } else {
+                as.character
+            }
+            x_columns[[i]] <- convert(a)
+            table_columns[[i]] <- convert(b)
         }
+    }
+    match_groups(x_columns, table_columns)
+}
+
+check_alleles_unique_across_loci <- function(dataset) {
+    if ('locus' %in% colnames(dataset) &&
+        alleles_share_loci(dataset$allele, dataset$locus)) {
+        stop(paste0("alleles at different loci must not share names,",
+                    " consider appending the locus name to the allele"))
     }
 }
 
@@ -83,27 +109,10 @@ treatment_indicator <- function(group, subject, time, present_flag, treatments,
     ifelse(acute | longitudinal, 1, 0)
 }
 
+# Every time and every subject must have rows for the same set of alleles
 check_alleles_same_across_subject_times <- function(dataset) {
-    alleles_by_time <- dataset %>%
-        dplyr::group_by(.data$time) %>%
-        dplyr::summarise(alleles = list(sort(unique(.data$allele))),
-                         .groups = "drop")
-
-    consistent_across_time <- alleles_by_time %>%
-        dplyr::summarise(all_same = length(unique(.data$alleles)) == 1) %>%
-        dplyr::pull(.data$all_same)
-
-    alleles_by_subject <- dataset %>%
-        dplyr::group_by(.data$subject) %>%
-        dplyr::summarise(alleles = list(sort(unique(.data$allele))), .groups = "drop")
-
-    consistent_across_subjects <- alleles_by_subject %>%
-        dplyr::summarise(all_same = length(unique(.data$alleles)) == 1) %>%
-        dplyr::pull(.data$all_same)
-
-    is_consistent <- consistent_across_time && consistent_across_subjects
-
-    if (!is_consistent) {
+    if (!every_group_has_all_alleles(dataset$time, dataset$allele) ||
+        !every_group_has_all_alleles(dataset$subject, dataset$allele)) {
         stop("All subject-times must have the same set of alleles")
     }
 }

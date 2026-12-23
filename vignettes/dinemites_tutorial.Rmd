@@ -99,16 +99,7 @@ software and use `sessionInfo()` to make sure that you indeed have R >=
 
 ## 2. Installing DINEMITES {#installing-dinemites}
 
-**Before installing DINEMITES**, `cmdstanr` must be installed. To do so, run 
-the following commands:
-```{r, eval=FALSE}
-install.packages("cmdstanr", 
-                 repos = c('https://stan-dev.r-universe.dev', 
-                           getOption("repos")))
-cmdstanr::install_cmdstan()
-```
-
-Then, the latest version of DINEMITES can be installed from GitHub. To
+The latest version of DINEMITES can be installed from GitHub. To
 install without vignettes, run the first chunk. To install with vignettes,
 run the second:
 ```{r, eval=FALSE, cache = FALSE}
@@ -125,14 +116,6 @@ if (!require("devtools", quietly = TRUE))
 devtools::install_github("WillNickols/dinemites", build_vignettes = TRUE,
     force = TRUE, dependencies = TRUE)
 browseVignettes('dinemites')
-```
-
-On some computing spaces, security requirements might cause the installation
-to fail with an error involving `-fPIE` or `-fPIC`. If this happens, rebuild
-`cmdstan` with the necessary flags and then try installing again.
-```{r, eval=FALSE}
-cmdstanr::cmdstan_make_local(cpp_options = list("CXXFLAGS+= -fPIE"))
-cmdstanr::rebuild_cmdstan()
 ```
 
 ## 3. Distinguishing new infections {#distinguishing-new-infections}
@@ -296,17 +279,9 @@ the probability each allele was present based on the imputations.
 set.seed(1)
 n_imputations <- 10
 
-if (instantiate::stan_cmdstan_exists()) {
-    imputed_datasets <- impute_dataset(dataset_with_qPCR, 
+imputed_datasets <- impute_dataset(dataset_with_qPCR, 
                                    n_imputations = n_imputations, 
                                    verbose = FALSE)
-} else {
-    imputed_datasets <- read.csv(system.file(package = "dinemites",
-            "extdata",
-            "imputed_datasets.tsv"), 
-        header = FALSE, 
-        sep="\t")
-}
 
 dataset_after_imputation <- add_probability_present(dataset_with_qPCR, imputed_datasets)
 plot_single_subject(3, dataset_after_imputation, treatments)
@@ -417,7 +392,7 @@ sequencing. Because it models missed detections, the model can recognize an
 allele that reappears after a few undetected time points as persistent. The
 model uses the general and persistence covariates from
 [section 3.3](#setting-up-covariates) and the time between time points, and it
-is fit by maximum likelihood in Stan. It gives the probability each detected
+is fit by maximum likelihood. It gives the probability each detected
 allele is new (`probability_new`) and the probability of a new infection at
 each time point (`probability_new_infection`).
 
@@ -427,38 +402,25 @@ and
 `system.file(package = "dinemites", "extdata", "new_infection_likelihood_mat.tsv")`.
 
 ```{r}
-if (instantiate::stan_cmdstan_exists()) {
-    n_cores <- ifelse(detectCores() > 1, 2, 1)
-    cl <- makeCluster(n_cores)
-    registerDoParallel(cl)
-    
-    probabilities_likelihood <-
-        foreach(i = 1:n_imputations, 
-                .packages = c('dinemites', 'dplyr')) %dorng% {
-        determine_probabilities_likelihood(
-            dataset = datasets[[i]],
-            general_covariates = c("season"),
-            persistence_covariates = c("treatment"))
-        }
-    
-    stopCluster(cl)
-    
-    probabilities_likelihood_mat <-
-        sapply(probabilities_likelihood, `[[`, "probability_new")
-    new_infection_likelihood_mat <-
-        sapply(probabilities_likelihood, `[[`, "probability_new_infection")
-} else {
-    probabilities_likelihood_mat <- read.csv(system.file(package = "dinemites",
-            "extdata",
-            "probabilities_likelihood_mat.tsv"), 
-        header = FALSE, 
-        sep="\t")
-    new_infection_likelihood_mat <- read.csv(system.file(package = "dinemites",
-            "extdata",
-            "new_infection_likelihood_mat.tsv"), 
-        header = FALSE, 
-        sep="\t")
-}
+n_cores <- ifelse(detectCores() > 1, 2, 1)
+cl <- makeCluster(n_cores)
+registerDoParallel(cl)
+
+probabilities_likelihood <-
+    foreach(i = 1:n_imputations, 
+            .packages = c('dinemites', 'dplyr')) %dorng% {
+    determine_probabilities_likelihood(
+        dataset = datasets[[i]],
+        general_covariates = c("season"),
+        persistence_covariates = c("treatment"))
+    }
+
+stopCluster(cl)
+
+probabilities_likelihood_mat <-
+    sapply(probabilities_likelihood, `[[`, "probability_new")
+new_infection_likelihood_mat <-
+    sapply(probabilities_likelihood, `[[`, "probability_new_infection")
 ```
 
 #### Runtime

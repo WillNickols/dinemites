@@ -1,6 +1,6 @@
 This package includes components from other open-source software. The projects and licenses are listed below.
 
-* CmdStan (https://github.com/stan-dev/cmdstan) by Stan Developers and their Assignees.
+* Stan (https://github.com/stan-dev/stan) by Stan Developers and their Assignees. The L-BFGS optimizer in src/lbfgs.h follows Stan's.
 
 BSD 3-Clause License
 =====================

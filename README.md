@@ -89,16 +89,7 @@ software and use `sessionInfo()` to make sure that you indeed have R >=
 
 ## Installing DINEMITES
 
-**Before installing DINEMITES**, `cmdstanr` must be installed. To do so, run 
-the following commands:
-```
-install.packages("cmdstanr", 
-                 repos = c('https://stan-dev.r-universe.dev', 
-                           getOption("repos")))
-cmdstanr::install_cmdstan()
-```
-
-Then, the latest version of DINEMITES can be installed from GitHub. To
+The latest version of DINEMITES can be installed from GitHub. To
 install without vignettes, run the first chunk. To install with vignettes,
 run the second:
 ```
@@ -115,14 +106,6 @@ if (!require("devtools", quietly = TRUE))
 devtools::install_github("WillNickols/dinemites", build_vignettes = TRUE,
     force = TRUE, dependencies = TRUE)
 browseVignettes('dinemites')
-```
-
-On some computing spaces, security requirements might cause the installation
-to fail with an error involving `-fPIE` or `-fPIC`. If this happens, rebuild
-`cmdstan` with the necessary flags and then try installing again.
-```
-cmdstanr::cmdstan_make_local(cpp_options = list("CXXFLAGS+= -fPIE"))
-cmdstanr::rebuild_cmdstan()
 ```
 
 ## Distinguishing new infections
@@ -357,7 +340,7 @@ sequencing. Because it models missed detections, the model can recognize an
 allele that reappears after a few undetected time points as persistent. The
 model uses the general and persistence covariates from
 [Setting up covariates](#setting-up-covariates) and the time between time
-points, and it is fit by maximum likelihood in Stan. It gives the probability
+points, and it is fit by maximum likelihood. It gives the probability
 each detected allele is new (`probability_new`) and the probability of a new
 infection at each time point (`probability_new_infection`).
 

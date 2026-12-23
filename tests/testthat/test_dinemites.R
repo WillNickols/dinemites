@@ -42,28 +42,26 @@ probabilities_simple_mat <-
 new_infection_simple_mat <-
     sapply(probabilities_simple, `[[`, "probability_new_infection")
 
-if (instantiate::stan_cmdstan_exists()) {
-    probabilities_likelihood <-
-        foreach(i = 1:n_imputations, .packages = c('dinemites', 'dplyr')) %dorng% {
-        dataset_tmp <- dataset
-        dataset_tmp$present <- imputed_datasets[,i]
+probabilities_likelihood <-
+    foreach(i = 1:n_imputations, .packages = c('dinemites', 'dplyr')) %dorng% {
+    dataset_tmp <- dataset
+    dataset_tmp$present <- imputed_datasets[,i]
 
-        dataset_tmp <- dataset_tmp %>%
-            add_present_infection() %>%
-            add_treatment_infection(treatments = treatments)
+    dataset_tmp <- dataset_tmp %>%
+        add_present_infection() %>%
+        add_treatment_infection(treatments = treatments)
 
-        determine_probabilities_likelihood(
-            dataset = dataset_tmp,
-            general_covariates = c("season"),
-            persistence_covariates = c("treatment"))
-    }
-    probabilities_likelihood_mat <-
-        sapply(probabilities_likelihood, `[[`, "probability_new")
-    new_infection_mat <-
-        sapply(probabilities_likelihood, `[[`, "probability_new_infection")
-    expect_true(all(!is.na(probabilities_likelihood_mat[imputed_datasets == 1])))
-    estimate_new_infections(dataset, new_infection_mat)
+    determine_probabilities_likelihood(
+        dataset = dataset_tmp,
+        general_covariates = c("season"),
+        persistence_covariates = c("treatment"))
 }
+probabilities_likelihood_mat <-
+    sapply(probabilities_likelihood, `[[`, "probability_new")
+new_infection_mat <-
+    sapply(probabilities_likelihood, `[[`, "probability_new_infection")
+expect_true(all(!is.na(probabilities_likelihood_mat[imputed_datasets == 1])))
+estimate_new_infections(dataset, new_infection_mat)
 
 stopCluster(cl)
 

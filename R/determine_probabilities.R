@@ -99,8 +99,9 @@ determine_probabilities_simple <- function(dataset,
 #' model. The model follows which alleles each subject carries over time: at
 #' each time point, existing carriage persists or clears, a new infection can
 #' arrive, and each carried allele is detected or missed. The model is fit by
-#' maximum likelihood in Stan, and the fit gives the probability each detected
-#' allele is new and the probability of a new infection at each time point.
+#' maximum likelihood with L-BFGS, and the fit gives the probability each
+#' detected allele is new and the probability of a new infection at each time
+#' point.
 #'
 #' @export
 #' @param dataset A complete longitudinal dataset with columns `allele`,
@@ -114,15 +115,18 @@ determine_probabilities_simple <- function(dataset,
 #' existing carriage persists (e.g., treatment).
 #' @param threads Number of threads used to compute the likelihood
 #' @param iter Maximum number of optimizer iterations
-#' @param tol_rel_obj Relative objective tolerance of the optimizer
-#' @param refresh Stan updates will be printed every `refresh` iterations
+#' @param tol_rel_obj The optimizer stops when the relative change in the
+#' log-likelihood falls below `tol_rel_obj` times the machine precision
+#' @param refresh Optimizer progress will be printed every `refresh` iterations
 #' (0 for none)
-#' @param seed Random seed for Stan
 #' @return A named list with (1) `probability_new` as a vector of the
 #' probabilities the corresponding alleles in the dataset were from new
 #' infections (NA if not present), (2) `probability_new_infection` as a vector
 #' of the probabilities a new infection arrived at the row's subject and time,
-#' and (3) `fit` as the Stan optimization output.
+#' and (3) `fit` as a list of the parameter `estimates`, the maximized
+#' `log_likelihood`, the numbers of optimizer `iterations` and likelihood
+#' `evaluations`, whether the optimizer `converged`, and its stopping
+#' `message`.
 #' @import dplyr
 #'
 determine_probabilities_likelihood <- function(dataset,
@@ -131,8 +135,7 @@ determine_probabilities_likelihood <- function(dataset,
                                                threads = 1,
                                                iter = 10000,
                                                tol_rel_obj = 1e8,
-                                               refresh = 0,
-                                               seed = 1) {
+                                               refresh = 0) {
     if (any(!c("allele", "subject", "time", "present", "present_infection") %in%
             colnames(dataset))) {
         stop("dataset must contain the columns:
@@ -148,14 +151,13 @@ determine_probabilities_likelihood <- function(dataset,
     }
 
     covariates <- c(general_covariates, persistence_covariates)
-    if (!is.null(covariates) &&
-        !is.numeric(c(unlist(dataset[covariates])))) {
+    if (!all(vapply(dataset[covariates], is.numeric, logical(1)))) {
         stop("general_covariates and persistence_covariates columns must be
              numeric")
     }
 
-    if (nrow(dplyr::distinct(dataset[c("subject", "time", covariates)])) !=
-        nrow(dplyr::distinct(dataset[c("subject", "time")]))) {
+    if (!constant_within_groups(group_id(dataset, c("subject", "time")),
+                                dataset[covariates])) {
         stop("dataset not valid: general_covariates and persistence_covariates
              should be the same at a subject-time")
     }
@@ -166,126 +168,62 @@ determine_probabilities_likelihood <- function(dataset,
                     fit = NULL))
     }
 
-    model_data <- likelihood_stan_data(dataset, general_covariates,
-                                       persistence_covariates)
-    stan_data <- model_data$stan
-
-    mod <- instantiate::stan_package_model(
-        name = "model_infection_probabilities_likelihood",
-        package = "dinemites")
+    model_data <- likelihood_model_data(dataset, general_covariates,
+                                        persistence_covariates)
 
     # Start with frequent samples that detect nothing and detected carriage
     # that survives, which avoids an optimum in which every sample detects
     # everything
-    init <- list(list(
-        alpha_a = as.array(rep(-4, stan_data$J)),
+    init <- list(
+        alpha_a = rep(-4, model_data$model$J),
         alpha_0 = -2.5,
-        beta_g = as.array(rep(0, stan_data$K_g)),
+        beta_g = rep(0, length(general_covariates)),
         beta_0 = -1,
         beta_w = -1,
-        beta_c = as.array(rep(0, stan_data$K_psi - 2)),
+        beta_c = rep(0, length(persistence_covariates)),
         gamma_U = -2,
         beta_age = 1,
         beta_keep = 5,
         sigma = 0.8,
         delta = 0.8,
-        omega = c(0.5, 0.45, 0.05)))
+        omega = c(0.5, 0.45, 0.05))
 
-    # A model loaded from its compiled executable reports its threading option
-    # under a name cmdstanr does not recognize, so cmdstanr would drop
-    # `threads`; CmdStan then reads STAN_NUM_THREADS instead
-    old_threads <- Sys.getenv("STAN_NUM_THREADS", unset = NA)
-    Sys.setenv(STAN_NUM_THREADS = threads)
-    on.exit(if (is.na(old_threads)) {
-        Sys.unsetenv("STAN_NUM_THREADS")
-    } else {
-        Sys.setenv(STAN_NUM_THREADS = old_threads)
-    }, add = TRUE)
-
-    fit <- mod$optimize(
-        data = stan_data,
-        init = init,
-        seed = seed,
-        algorithm = "lbfgs",
-        jacobian = FALSE,
-        iter = iter,
-        tol_rel_obj = tol_rel_obj,
-        threads = if (isTRUE(mod$cpp_options()[["stan_threads"]])) threads,
-        refresh = refresh,
-        show_messages = refresh > 0
-    )
-    # L-BFGS reports a failed line search when estimates run toward the edge of
-    # the parameter space (e.g., an allele in every new infection), which is
-    # common in small datasets; CmdStan still writes the final estimates
-    if (fit$return_codes() == 0) {
-        estimates <- fit$mle()
-    } else {
-        output_file <- fit$output_files(include_failed = TRUE)
-        point <- NULL
-        if (length(output_file) == 1 && file.exists(output_file)) {
-            output_lines <- readLines(output_file)
-            output_lines <- output_lines[!startsWith(output_lines, "#")]
-            if (length(output_lines) == 2) {
-                point <- utils::read.csv(text = output_lines,
-                                         check.names = FALSE)
-            }
-        }
-        if (is.null(point)) {
-            stop("Stan optimization failed; rerun with refresh > 0 to see ",
-                 "its messages")
-        }
-        estimates <- stats::setNames(
-            as.numeric(point[1, ]),
-            sub("\\.([0-9]+)$", "[\\1]", colnames(point)))
-        warning("the optimizer stopped before meeting its convergence ",
-                "tolerance, likely because some estimates are at the edge of ",
-                "the parameter space; using its final estimates")
+    result <- fit_likelihood(model_data$model, init, iter, tol_rel_obj,
+                             threads, refresh)
+    # The line search fails when estimates run toward the edge of the
+    # parameter space (e.g., an allele in every new infection), which is
+    # common in small datasets
+    if (!result$fit$converged) {
+        warning("the optimizer stopped before converging (",
+                result$fit$message, "), likely because some estimates are at ",
+                "the edge of the parameter space; using its final estimates")
     }
-    detected <- model_data$detected
-    detected$probability_new <-
-        unname(estimates[grepl("^p_new\\[", names(estimates))])
-    visits <- model_data$visits
-    visits$probability_new_infection <-
-        unname(estimates[grepl("^p_event\\[", names(estimates))])
 
-    rows <- dataset %>%
-        dplyr::mutate(allele = as.character(.data$allele)) %>%
-        dplyr::select("subject", "time", "allele")
-    probabilities_new <- rows %>%
-        dplyr::left_join(detected %>%
-                             dplyr::mutate(allele = as.character(.data$allele)) %>%
-                             dplyr::select("subject", "time", "allele",
-                                           "probability_new"),
-                         by = c("subject", "time", "allele")) %>%
-        dplyr::pull("probability_new")
-    probabilities_new_infection <- rows %>%
-        dplyr::left_join(visits %>%
-                             dplyr::select("subject", "time",
-                                           "probability_new_infection"),
-                         by = c("subject", "time")) %>%
-        dplyr::pull("probability_new_infection")
+    probabilities_new <- result$p_new[
+        match_rows(dataset, model_data$detected, c("subject", "time", "allele"))]
+    probabilities_new_infection <- result$p_event[
+        match_rows(dataset, model_data$visits, c("subject", "time"))]
 
     return(list(probability_new = probabilities_new,
                 probability_new_infection = probabilities_new_infection,
-                fit = fit))
+                fit = result$fit))
 }
 
-# Stan data for the likelihood-based model. Visits are ordered by subject and
-# time, and detected alleles by visit and allele. Each subject's filter runs on
-# the alleles it ever has detected, and only alleles detected in some subject
-# are modeled.
-likelihood_stan_data <- function(dataset,
-                                 general_covariates,
-                                 persistence_covariates) {
-    visits <- dataset %>%
-        dplyr::group_by(.data$subject, .data$time) %>%
-        dplyr::summarise(
-            present_infection = dplyr::first(.data$present_infection),
-            n_present = sum(.data$present == 1),
-            dplyr::across(dplyr::all_of(c(general_covariates,
-                                          persistence_covariates)),
-                          dplyr::first),
-            .groups = "drop") %>%
+# Data for the likelihood-based model. Visits are ordered by subject and time,
+# and detected alleles by visit and allele. Each subject's filter runs on the
+# alleles it ever has detected, and only alleles detected in some subject are
+# modeled.
+likelihood_model_data <- function(dataset,
+                                  general_covariates,
+                                  persistence_covariates) {
+    visit_id <- group_id(dataset, c("subject", "time"))
+    visit_rows <- which(!duplicated(visit_id))
+    visits <- dataset[visit_rows,
+                      unique(c("subject", "time", "present_infection",
+                               general_covariates, persistence_covariates))]
+    visits$n_present <- tabulate(visit_id[dataset$present == 1],
+                                 nbins = length(visit_rows))
+    visits <- visits %>%
         dplyr::arrange(.data$subject, .data$time) %>%
         dplyr::group_by(.data$subject) %>%
         dplyr::mutate(log_gap = ifelse(dplyr::row_number() == 1, 0,
@@ -330,46 +268,43 @@ likelihood_stan_data <- function(dataset,
     own <- lapply(split(detected$a, factor(detected_subject,
                                            levels = seq_len(n_subjects))),
                   function(a) sort(unique(a)))
-    n_own <- lengths(own)
-    p_loc <- mapply(function(a, s) match(a, own[[s]]), detected$a,
-                    detected_subject)
+    n_own <- unname(lengths(own))
+    own_position <- matrix(0L, n_subjects, J)
+    own_position[cbind(rep(seq_len(n_subjects), n_own), unlist(own))] <-
+        sequence(n_own)
+    p_loc <- own_position[cbind(detected_subject, detected$a)]
 
     # log(days since first detection / 30) of the subject's alleles at each
     # visit, 0 for alleles not detected before the visit
-    log_d <- lapply(seq_len(nrow(visits)), function(v) {
-        s <- subject_index[v]
-        age <- visits$time[v] - first_time[s, own[[s]]]
-        ifelse(age > 0, log(pmax(age, 0) / 30), 0)
-    })
-    n_age <- lengths(log_d)
+    n_age <- n_own[subject_index]
+    age_visit <- rep(seq_len(nrow(visits)), n_age)
+    age <- visits$time[age_visit] -
+        first_time[cbind(subject_index[age_visit],
+                         unlist(own[subject_index]))]
+    log_d <- numeric(length(age))
+    log_d[age > 0] <- log(age[age > 0] / 30)
 
-    gh <- gauss_hermite(3)
+    # Five nodes integrate the subject effect accurately; with three, a large
+    # sigma becomes a false optimum
+    gh <- gauss_hermite(5)
     list(visits = visits,
          detected = detected,
-         stan = list(
-             N_subjects = n_subjects,
-             V = nrow(visits),
+         model = list(
              J = J,
-             K_g = length(general_covariates),
-             K_psi = 2 + length(persistence_covariates),
-             visit_start = as.array(visit_start),
-             visit_end = as.array(visit_end),
-             type = as.array(as.integer(visits$present_infection == 1)),
+             visit_start = visit_start,
+             visit_end = visit_end,
+             type = as.integer(visits$present_infection == 1),
              G = as.matrix(visits[general_covariates]),
              X_psi = cbind(1, visits$log_gap,
                            as.matrix(visits[persistence_covariates])),
-             P = nrow(detected),
-             p_start = as.array(p_end - counts + 1L),
-             p_end = as.array(p_end),
-             NL = sum(n_own),
-             L_start = as.array(unname(cumsum(n_own) - n_own + 1L)),
-             L_end = as.array(unname(cumsum(n_own))),
-             L_idx = as.array(as.integer(unlist(own))),
-             p_loc = as.array(as.integer(p_loc)),
-             N_age = sum(n_age),
-             a_start = as.array(cumsum(n_age) - n_age + 1L),
-             log_d = as.array(as.numeric(unlist(log_d))),
-             Q = 3L,
+             p_start = p_end - counts + 1L,
+             p_end = p_end,
+             L_start = cumsum(n_own) - n_own + 1L,
+             L_end = cumsum(n_own),
+             L_idx = unlist(own),
+             p_loc = p_loc,
+             a_start = cumsum(n_age) - n_age + 1L,
+             log_d = log_d,
              gh_nodes = gh$nodes,
              gh_log_weights = gh$log_weights))
 }

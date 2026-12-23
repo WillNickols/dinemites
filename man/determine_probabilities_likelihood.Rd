@@ -11,8 +11,7 @@ determine_probabilities_likelihood(
   threads = 1,
   iter = 10000,
   tol_rel_obj = 1e+08,
-  refresh = 0,
-  seed = 1
+  refresh = 0
 )
 }
 \arguments{
@@ -32,25 +31,28 @@ existing carriage persists (e.g., treatment).}
 
 \item{iter}{Maximum number of optimizer iterations}
 
-\item{tol_rel_obj}{Relative objective tolerance of the optimizer}
+\item{tol_rel_obj}{The optimizer stops when the relative change in the
+log-likelihood falls below \code{tol_rel_obj} times the machine precision}
 
-\item{refresh}{Stan updates will be printed every \code{refresh} iterations
+\item{refresh}{Optimizer progress will be printed every \code{refresh} iterations
 (0 for none)}
-
-\item{seed}{Random seed for Stan}
 }
 \value{
 A named list with (1) \code{probability_new} as a vector of the
 probabilities the corresponding alleles in the dataset were from new
 infections (NA if not present), (2) \code{probability_new_infection} as a vector
 of the probabilities a new infection arrived at the row's subject and time,
-and (3) \code{fit} as the Stan optimization output.
+and (3) \code{fit} as a list of the parameter \code{estimates}, the maximized
+\code{log_likelihood}, the numbers of optimizer \code{iterations} and likelihood
+\code{evaluations}, whether the optimizer \code{converged}, and its stopping
+\code{message}.
 }
 \description{
 Determine whether an allele is new or persistent using the likelihood-based
 model. The model follows which alleles each subject carries over time: at
 each time point, existing carriage persists or clears, a new infection can
 arrive, and each carried allele is detected or missed. The model is fit by
-maximum likelihood in Stan, and the fit gives the probability each detected
-allele is new and the probability of a new infection at each time point.
+maximum likelihood with L-BFGS, and the fit gives the probability each
+detected allele is new and the probability of a new infection at each time
+point.
 }

@@ -1,1 +1,2 @@
-
+PKG_CPPFLAGS = -DEIGEN_NO_DEBUG
+PKG_LIBS = -pthread

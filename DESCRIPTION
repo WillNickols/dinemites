@@ -12,7 +12,7 @@ RoxygenNote: 7.3.2
 Biarch: true
 Depends: 
     R (>= 3.4.0)
-Imports: plyr, dplyr, tidyr, instantiate, foreach, doParallel, ggplot2, parallel, ggnewscale, ggrepel, patchwork, doRNG
+Imports: plyr, dplyr, tidyr, foreach, doParallel, ggplot2, parallel, ggnewscale, ggrepel, patchwork, doRNG, Rcpp
+LinkingTo: Rcpp, RcppEigen
 Suggests: knitr, testthat (>= 2.1.0), rmarkdown, markdown, kableExtra
 VignetteBuilder: knitr
-SystemRequirements: GNU make

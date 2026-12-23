@@ -196,20 +196,25 @@ compute_molFOI <- function(dataset, method = 'sum_then_max') {
         stop("probability_new is NA at a row in which probability_present > 0")
     }
 
+    # Only rows with a nonzero contribution affect the sums and maxima (which
+    # are at least 0); subjects without any get a molFOI of 0
+    contribution <- dataset$probability_present * dataset$probability_new
+    contributing <- dataset[!is.na(contribution) & contribution != 0,
+                            intersect(c("subject", "locus", "time"),
+                                      colnames(dataset))]
+    contributing$contribution <-
+        contribution[!is.na(contribution) & contribution != 0]
+
     if (!'locus' %in% colnames(dataset)) {
-        compute_molFOI_out <- dataset %>%
+        compute_molFOI_out <- contributing %>%
             dplyr::group_by(.data$subject) %>%
-            dplyr::summarise(
-                molFOI = sum(.data$probability_present *
-                                    .data$probability_new, na.rm=T),
-                .groups = "drop")
+            dplyr::summarise(molFOI = sum(.data$contribution),
+                             .groups = "drop")
     } else if (method == 'sum_then_max') {
-        compute_molFOI_out <- dataset %>%
+        compute_molFOI_out <- contributing %>%
             dplyr::group_by(.data$subject, .data$locus, .data$time) %>%
-            dplyr::summarise(
-                sum_first = sum(.data$probability_present *
-                                    .data$probability_new, na.rm=T),
-                .groups = "drop") %>%
+            dplyr::summarise(sum_first = sum(.data$contribution),
+                             .groups = "drop") %>%
             dplyr::group_by(.data$subject, .data$locus) %>%
             dplyr::summarise(sum_second = sum(.data$sum_first, na.rm = T),
                              .groups = "drop") %>%
@@ -217,12 +222,10 @@ compute_molFOI <- function(dataset, method = 'sum_then_max') {
             dplyr::summarise(molFOI = max(.data$sum_second, 0, na.rm=T),
                              .groups = "drop")
     } else if (method == 'max_then_sum') {
-        compute_molFOI_out <- dataset %>%
+        compute_molFOI_out <- contributing %>%
             dplyr::group_by(.data$subject, .data$locus, .data$time) %>%
-            dplyr::summarise(
-                sum_first = sum(.data$probability_present *
-                                    .data$probability_new, na.rm=T),
-                .groups = "drop") %>%
+            dplyr::summarise(sum_first = sum(.data$contribution),
+                             .groups = "drop") %>%
             dplyr::group_by(.data$subject, .data$time) %>%
             dplyr::summarise(
                 max_second = max(.data$sum_first, 0, na.rm = T),
@@ -231,6 +234,11 @@ compute_molFOI <- function(dataset, method = 'sum_then_max') {
             dplyr::summarise(molFOI = sum(.data$max_second, na.rm=T),
                              .groups = "drop")
     }
+
+    compute_molFOI_out <- dplyr::tibble(subject = unique(dataset$subject)) %>%
+        dplyr::left_join(compute_molFOI_out, by = "subject") %>%
+        dplyr::mutate(molFOI = dplyr::coalesce(.data$molFOI, 0)) %>%
+        dplyr::arrange(.data$subject)
 
     return(compute_molFOI_out)
 }
@@ -280,7 +288,7 @@ estimate_new_infections <- function(dataset, new_infection_mat) {
         stop("new_infection_mat must not contain NAs")
     }
 
-    first_rows <- !duplicated(dataset[c("subject", "time")])
+    first_rows <- !duplicated(group_id(dataset, c("subject", "time")))
     new_infections <- data.frame(
         rowsum(new_infection_mat[first_rows, , drop = FALSE],
                dataset$subject[first_rows]))
